@@ -25,11 +25,16 @@ QA_OUTPUT = REPO_ROOT / "qa_output"
 SAVE_200PCT = REPO_ROOT / "local" / "saves" / "base" / "200pct" / "save.bin"
 TITLE_ID = "0100C1F0051B6000"
 PACKAGE_SRC = REPO_ROOT / "package"
-MOD_INSTALL_DIR = REPO_ROOT / "local" / "eden" / "user" / "load" / TITLE_ID / "TropicalFreeze-0.3.0"
+MOD_INSTALL_DIR = REPO_ROOT / "local" / "eden" / "user" / "load" / TITLE_ID / "TropicalFreeze-0.4.0"
 
 
 def sync_package() -> Path:
-    """Copy package/ into local/eden/user/load/0100C1F0051B6000/TropicalFreeze-0.3.0/ and stage QA DLL."""
+    """Copy package/ into local/eden/user/load/0100C1F0051B6000/TropicalFreeze-0.4.0/ and stage QA DLL."""
+    load_parent = MOD_INSTALL_DIR.parent
+    if load_parent.is_dir():
+        for old_dir in load_parent.glob("TropicalFreeze-*"):
+            if old_dir != MOD_INSTALL_DIR and old_dir.is_dir():
+                shutil.rmtree(old_dir, ignore_errors=True)
     MOD_INSTALL_DIR.mkdir(parents=True, exist_ok=True)
     shutil.copytree(PACKAGE_SRC, MOD_INSTALL_DIR, dirs_exist_ok=True)
     if QA_DLL.is_file():
@@ -55,6 +60,7 @@ EXPECTED_CAPTURES = [
     "qa_save_a_stage",
     "qa_save_a_non_playable",
     "qa_save_a_tracker_overlay",
+    "qa_save_a_tracker_follow",
     "qa_save_a_world_w1",
     "qa_save_a_world_w1_scrolled",
     "qa_save_a_world_w2",
@@ -103,6 +109,7 @@ def main() -> int:
             "qa_savefile_stage",
             "qa_savefile_stage_ta",
             "qa_savefile_tracker_overlay",
+            "qa_savefile_tracker_follow",
             "qa_savefile_world_w1",
         ]
     res = subprocess.run(qa_cmd, cwd=str(REPO_ROOT))

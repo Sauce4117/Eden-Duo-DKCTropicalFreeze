@@ -128,8 +128,10 @@ private:
     int tracked_stage_idx_ = -1;
     bool was_on_world_map_ = true;
     bool in_bonus_room_ = false;
+    uint8_t bonus_dwell_frames_ = 0;
     uint8_t live_bonus_cleared_ = 0;
     uint16_t stage_entry_puzzle_mask_ = 0;
+    float last_inbounds_t_ = 0.0f;
     uint8_t last_selected_world_ = 1;
     int last_diag_code_ = -1;
 

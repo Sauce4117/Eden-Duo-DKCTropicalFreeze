@@ -5,6 +5,7 @@
 
 #include "dktf_indices.h"
 #include "dktf_save_format.h"
+#include "dktf_stage_coords.h"
 #include "dktf_theme.h"
 #include "memory_reader.h"
 #include "ui_renderer.h"
@@ -55,6 +56,8 @@ uint64_t compute_visual_hash(const dktf::DktfLiveState& s, const dktf::DktfUiSta
         hash_pod(h, s.live_bonus_cleared);
         hash_pod(h, s.live_secret_exit_triggered);
         hash_pod(h, s.has_live_dk_coord);
+        hash_pod(h, s.in_bonus_room);
+        hash_pod(h, s.active_bonus_idx);
         const int32_t q_coord = s.has_live_dk_coord ? static_cast<int32_t>(std::lround(s.dk_world_coord * 2.0f)) : 0;
         hash_pod(h, q_coord);
         hash_pod(h, s.buddy);
@@ -90,6 +93,11 @@ uint64_t compute_visual_hash(const dktf::DktfLiveState& s, const dktf::DktfUiSta
     hash_pod(h, u.modal_open);
     hash_pod(h, u.modal_tab);
     hash_pod(h, u.show_live_tracker_overlay);
+    hash_pod(h, u.tracker_view_mode);
+    if (u.show_live_tracker_overlay && u.tracker_view_mode == dktf::TrackerViewMode::Follow && u.has_tracker_cam_t) {
+        const int32_t q_cam = static_cast<int32_t>(std::lround(u.tracker_cam_t * 250.0f));
+        hash_pod(h, q_cam);
+    }
     hash_pod(h, u.world_map_scroll);
     hash_pod(h, u.settings.highlight_missing_puzzle_numbers);
     hash_pod(h, u.settings.show_ta_targets_in_stage);
@@ -208,11 +216,36 @@ void Sample(void* instance, const EdenDsmodHostApi* host) {
     std::lock_guard<std::mutex> lock(inst->mutex);
     inst->last_host = host;
     const uint8_t prev_world = inst->live_state.selected_world;
+    const int prev_stage = inst->live_state.active_stage_idx;
     inst->reader.poll(host, inst->live_state);
     if ((inst->reader.mock_profile() != dktf::MockProfile::None ||
          inst->ui_state.active_tab == dktf::UiTab::WorldMap) &&
         prev_world >= 1 && prev_world <= 7) {
         inst->live_state.selected_world = prev_world;
+    }
+    if (inst->live_state.active_stage_idx != prev_stage) {
+        // Default to FIT when loading/entering a new level and reset camera tracking
+        inst->ui_state.tracker_view_mode = dktf::TrackerViewMode::Fit;
+        inst->ui_state.has_tracker_cam_t = false;
+        inst->ui_state.tracker_cam_t = 0.0f;
+    } else if (inst->live_state.active_stage_idx >= 0 &&
+               inst->live_state.active_stage_idx < static_cast<int>(dktf::kStageCount) &&
+               inst->live_state.has_live_dk_coord) {
+        const auto& coords = dktf::kStageCoords[inst->live_state.active_stage_idx];
+        const float span = coords.goal_coord - coords.start_coord;
+        if (std::abs(span) > 1.0f && std::abs(coords.start_coord) < 1e9f && std::abs(coords.goal_coord) < 1e9f) {
+            const float raw_t = (inst->live_state.dk_world_coord - coords.start_coord) / span;
+            const bool in_bonus = (raw_t < -0.15f || raw_t > 1.15f);
+            if (!in_bonus) {
+                const float dk_t = std::clamp(raw_t, 0.0f, 1.0f);
+                if (!inst->ui_state.has_tracker_cam_t) {
+                    inst->ui_state.tracker_cam_t = dk_t;
+                    inst->ui_state.has_tracker_cam_t = true;
+                } else if (std::abs(dk_t - inst->ui_state.tracker_cam_t) > 0.002f) {
+                    inst->ui_state.tracker_cam_t += 0.25f * (dk_t - inst->ui_state.tracker_cam_t);
+                }
+            }
+        }
     }
     inst->reader.apply_cheats(host, inst->ui_state.cheats, inst->live_state);
     publish_state(host, *inst);
@@ -266,12 +299,13 @@ EdenDsmodBool OnAction(void* instance, const char* action, int64_t argument) {
         return EDEN_DSMOD_TRUE;
     }
     if (act == "open_live_tracker") {
-        const bool in_level = !inst->live_state.on_world_map &&
-                              inst->live_state.active_stage_idx >= 0 &&
-                              inst->live_state.active_stage_idx < static_cast<int>(dktf::kStageCount);
-        if (in_level && inst->ui_state.active_tab == dktf::UiTab::Stage && !inst->ui_state.modal_open &&
+        const bool has_stage = inst->live_state.in_save_slot &&
+                               inst->live_state.active_stage_idx >= 0 &&
+                               inst->live_state.active_stage_idx < static_cast<int>(dktf::kStageCount);
+        if (has_stage && inst->ui_state.active_tab == dktf::UiTab::Stage && !inst->ui_state.modal_open &&
             !inst->ui_state.show_live_tracker_overlay) {
             inst->ui_state.show_live_tracker_overlay = true;
+            inst->ui_state.has_tracker_cam_t = false;
             return EDEN_DSMOD_TRUE;
         }
         return EDEN_DSMOD_FALSE;
@@ -280,6 +314,25 @@ EdenDsmodBool OnAction(void* instance, const char* action, int64_t argument) {
         if (inst->ui_state.active_tab == dktf::UiTab::Stage && !inst->ui_state.modal_open &&
             inst->ui_state.show_live_tracker_overlay) {
             inst->ui_state.show_live_tracker_overlay = false;
+            return EDEN_DSMOD_TRUE;
+        }
+        return EDEN_DSMOD_FALSE;
+    }
+    if (act == "tracker_mode_fit") {
+        if (!inst->live_state.on_world_map && inst->live_state.has_live_dk_coord &&
+            inst->ui_state.active_tab == dktf::UiTab::Stage && !inst->ui_state.modal_open &&
+            inst->ui_state.show_live_tracker_overlay) {
+            inst->ui_state.tracker_view_mode = dktf::TrackerViewMode::Fit;
+            return EDEN_DSMOD_TRUE;
+        }
+        return EDEN_DSMOD_FALSE;
+    }
+    if (act == "tracker_mode_follow") {
+        if (!inst->live_state.on_world_map && inst->live_state.has_live_dk_coord &&
+            inst->ui_state.active_tab == dktf::UiTab::Stage && !inst->ui_state.modal_open &&
+            inst->ui_state.show_live_tracker_overlay) {
+            inst->ui_state.tracker_view_mode = dktf::TrackerViewMode::Follow;
+            inst->ui_state.has_tracker_cam_t = false;
             return EDEN_DSMOD_TRUE;
         }
         return EDEN_DSMOD_FALSE;
@@ -465,6 +518,8 @@ EdenDsmodBool OnAction(void* instance, const char* action, int64_t argument) {
         inst->reader.poll(nullptr, inst->live_state);
         inst->ui_state.modal_open = false;
         inst->ui_state.show_live_tracker_overlay = false;
+        inst->ui_state.tracker_view_mode = dktf::TrackerViewMode::Fit;
+        inst->ui_state.has_tracker_cam_t = false;
         inst->ui_state.world_map_scroll = 0;
         inst->ui_state.active_tab = dktf::UiTab::Stage;
         inst->ui_state.settings.view_layer =

@@ -205,6 +205,9 @@ int main(int argc, char** argv) {
 
     ext->on_action(inst, "open_live_tracker", 0);
     snap("qa_save_a_tracker_overlay");
+    ext->on_action(inst, "tracker_mode_follow", 0);
+    snap("qa_save_a_tracker_follow");
+    ext->on_action(inst, "tracker_mode_fit", 0);
     ext->on_action(inst, "close_live_tracker", 0);
 
     ext->on_action(inst, "tab_world_map", 0);
@@ -272,6 +275,9 @@ int main(int argc, char** argv) {
         ext->on_action(sf_inst, "toggle_ta_targets", 0);
         ext->on_action(sf_inst, "open_live_tracker", 0);
         sf_snap("qa_savefile_tracker_overlay");
+        ext->on_action(sf_inst, "tracker_mode_follow", 0);
+        sf_snap("qa_savefile_tracker_follow");
+        ext->on_action(sf_inst, "tracker_mode_fit", 0);
         ext->on_action(sf_inst, "close_live_tracker", 0);
         ext->on_action(sf_inst, "tab_world_map", 0);
         ext->on_action(sf_inst, "select_world", 1);

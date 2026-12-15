@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generate package/package.json, package/dualscreen/manifest.json, and <BUILD_ID>.json
-for Donkey Kong Country: Tropical Freeze (0100C1F0051B6000) v0.3.0.
+for Donkey Kong Country: Tropical Freeze (0100C1F0051B6000) v0.4.0.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ MANIFEST_PATH = DUALSCREEN_DIR / "manifest.json"
 
 TITLE_ID = "0100C1F0051B6000"
 PKG_NAME = "TropicalFreeze"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 MIN_RUNTIME = 18
 BUILD_ID_UPDATE_64 = "F48BD40D89B529C114F17C7909FE6AA400000000000000000000000000000000"
 BUILD_ID_BASE_64   = "0E7A480A50A0D3DDD935510E153D4D0C00000000000000000000000000000000"
@@ -55,6 +55,8 @@ def build_manifest(pkg_meta: dict[str, Any]) -> dict[str, Any]:
         "close_modal": {"kind": "module", "action": "close_modal", "argument": 0},
         "open_live_tracker": {"kind": "module", "action": "open_live_tracker", "argument": 0},
         "close_live_tracker": {"kind": "module", "action": "close_live_tracker", "argument": 0},
+        "tracker_mode_fit": {"kind": "module", "action": "tracker_mode_fit", "argument": 0},
+        "tracker_mode_follow": {"kind": "module", "action": "tracker_mode_follow", "argument": 0},
         "world_map_scroll_up": {"kind": "module", "action": "world_map_scroll_up", "argument": 0},
         "world_map_scroll_down": {"kind": "module", "action": "world_map_scroll_down", "argument": 0},
         "modal_tab_settings": {"kind": "module", "action": "modal_tab_settings", "argument": 0},
@@ -104,6 +106,8 @@ def build_manifest(pkg_meta: dict[str, Any]) -> dict[str, Any]:
                     {"type": "button", "id": "btn_open_modal", "rect": [1108, 1002, 104, 64], "on_tap": "open_modal", "hide_bind": "mod.modal_open", "hide_eq": 1, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
                     {"type": "button", "id": "btn_open_live_tracker", "rect": [28, 874, 1184, 102], "on_tap": "open_live_tracker", "hide_bind": "mod.active_tab", "hide_eq": 1, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
                     {"type": "button", "id": "btn_close_live_tracker_x", "rect": [1144, 90, 56, 56], "on_tap": "close_live_tracker", "hide_bind": "mod.show_live_tracker", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
+                    {"type": "button", "id": "btn_tracker_mode_fit", "rect": [956, 166, 122, 52], "on_tap": "tracker_mode_fit", "hide_bind": "mod.show_live_tracker", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
+                    {"type": "button", "id": "btn_tracker_mode_follow", "rect": [1078, 166, 122, 52], "on_tap": "tracker_mode_follow", "hide_bind": "mod.show_live_tracker", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
                     {"type": "button", "id": "btn_world_stage_swipe", "rect": [332, 306, 796, 654], "on_tap": "noop", "on_swipe_up": "world_map_scroll_down", "on_swipe_down": "world_map_scroll_up", "swipe_px": 36, "hide_bind": "mod.active_tab", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
                     {"type": "button", "id": "btn_select_world_1", "rect": [28, 212, 276, 102], "on_tap": "select_world_1", "hide_bind": "mod.active_tab", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
                     {"type": "button", "id": "btn_select_world_2", "rect": [28, 322, 276, 102], "on_tap": "select_world_2", "hide_bind": "mod.active_tab", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},

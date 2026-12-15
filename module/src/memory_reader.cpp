@@ -605,8 +605,10 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
         was_on_world_map_ = true;
         tracked_stage_idx_ = -1;
         in_bonus_room_ = false;
+        bonus_dwell_frames_ = 0;
         live_bonus_cleared_ = 0;
         stage_entry_puzzle_mask_ = 0;
+        last_inbounds_t_ = 0.0f;
         last_selected_world_ = 1;
         return false;
     }
@@ -901,6 +903,7 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
         was_on_world_map_ = true;
         tracked_stage_idx_ = -1;
         in_bonus_room_ = false;
+        bonus_dwell_frames_ = 0;
         live_bonus_cleared_ = 0;
         stage_entry_puzzle_mask_ = 0;
         out_state.live_puzzle_mask = 0;
@@ -941,7 +944,9 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
             tracked_stage_idx_ = st_idx;
             was_on_world_map_ = false;
             in_bonus_room_ = false;
+            bonus_dwell_frames_ = 0;
             live_bonus_cleared_ = 0;
+            last_inbounds_t_ = 0.0f;
         }
         const uint16_t banked_mask = static_cast<uint16_t>(active_puz_mask & stage_entry_puzzle_mask_);
         const uint16_t live_new_mask = static_cast<uint16_t>(active_puz_mask & ~stage_entry_puzzle_mask_);
@@ -975,17 +980,52 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
             out_state.dk_world_coord = (vert && std::isfinite(dk_y)) ? dk_y : dk_x;
             out_state.has_live_dk_coord = true;
 
-            // Track Bonus Room entry/exit (dk_world_coord jumps outside [0, 1] while in bonus sub-room)
+            // Track Bonus Room entry/exit using the dedicated off-map Bonus Room box
+            // (X in [-150,-50], Y in [-250,-70]). Require >= 8 consecutive polls inside
+            // the box so loading-screen/intro camera transitions never false-trigger 1/2 or 2/2.
             if (st_idx >= 0 && st_idx < static_cast<int>(kStageCount)) {
                 const auto& sc = kStageCoords[st_idx];
                 const float span = sc.goal_coord - sc.start_coord;
                 if (std::abs(span) > 1.0f) {
                     const float raw_t = (out_state.dk_world_coord - sc.start_coord) / span;
-                    const bool now_in_bonus = (raw_t < -0.15f || raw_t > 1.15f);
-                    if (in_bonus_room_ && !now_in_bonus && live_bonus_cleared_ < kStages[st_idx].bonus_rooms) {
-                        ++live_bonus_cleared_;
+                    const bool in_bonus_box =
+                        (kStages[st_idx].bonus_rooms > 0) &&
+                        (dk_x >= -150.0f && dk_x <= -50.0f && dk_y >= -250.0f && dk_y <= -70.0f);
+                    if (in_bonus_box) {
+                        if (bonus_dwell_frames_ < 255)
+                            ++bonus_dwell_frames_;
+                        if (bonus_dwell_frames_ >= 8)
+                            in_bonus_room_ = true;
+                    } else {
+                        if (in_bonus_room_ && live_bonus_cleared_ < kStages[st_idx].bonus_rooms) {
+                            ++live_bonus_cleared_;
+                        }
+                        in_bonus_room_ = false;
+                        bonus_dwell_frames_ = 0;
                     }
-                    in_bonus_room_ = now_in_bonus;
+                    out_state.in_bonus_room = in_bonus_room_;
+                    if (!in_bonus_room_) {
+                        last_inbounds_t_ = std::clamp(raw_t, 0.0f, 1.0f);
+                        out_state.active_bonus_idx = -1;
+                    } else {
+                        float snap_t = last_inbounds_t_;
+                        int8_t best_bi = -1;
+                        if (sc.bonus_count > 0) {
+                            float best_dist = 1e9f;
+                            for (uint8_t bi = 0; bi < sc.bonus_count && bi < 3; ++bi) {
+                                const float d = std::abs(sc.bonus_t[bi] - last_inbounds_t_);
+                                if (d < best_dist) {
+                                    best_dist = d;
+                                    best_bi = static_cast<int8_t>(bi);
+                                }
+                            }
+                            if (best_bi >= 0) {
+                                snap_t = sc.bonus_t[best_bi];
+                            }
+                        }
+                        out_state.active_bonus_idx = best_bi;
+                        out_state.dk_world_coord = sc.start_coord + snap_t * span;
+                    }
                 }
                 out_state.live_bonus_cleared = live_bonus_cleared_;
             }
@@ -1022,17 +1062,26 @@ void MemoryReader::apply_cheats(const EdenDsmodHostApi* host, const DktfCheats& 
     const uint64_t ps_ptr = cached_player_state_ptr_;
 
     if (cheats.infinite_hearts) {
-        int32_t cap_p1 = 2;
-        if (read_pod(*host, ps_ptr + RudeEngineOffsets::kCapHitPointP1Offset, cap_p1) && cap_p1 > 0 && cap_p1 <= 5) {
-            write_pod(*host, ps_ptr + RudeEngineOffsets::kHitPointP1Offset, cap_p1);
-        }
-        if (cached_buddy_present_) {
-            int32_t cap_p2 = 2;
-            if (read_pod(*host, ps_ptr + RudeEngineOffsets::kCapHitPointP2Offset, cap_p2) && cap_p2 > 0 && cap_p2 <= 5) {
-                write_pod(*host, ps_ptr + RudeEngineOffsets::kHitPointP2Offset, cap_p2);
+        // Never overwrite HitPoint when DK is already dead (cur_hp_p1 <= 0 from pit/crush);
+        // writing > 0 mid-death-state prevents CPlayerModuleHealth/CPlayerRespawnGOC from respawning.
+        int32_t cur_hp_p1 = 0;
+        if (read_pod(*host, ps_ptr + RudeEngineOffsets::kHitPointP1Offset, cur_hp_p1) && cur_hp_p1 > 0) {
+            int32_t cap_p1 = 2;
+            if (read_pod(*host, ps_ptr + RudeEngineOffsets::kCapHitPointP1Offset, cap_p1) &&
+                cap_p1 > 0 && cap_p1 <= 5 && cur_hp_p1 < cap_p1) {
+                write_pod(*host, ps_ptr + RudeEngineOffsets::kHitPointP1Offset, cap_p1);
             }
+            if (cached_buddy_present_) {
+                int32_t cur_hp_p2 = 0;
+                int32_t cap_p2 = 2;
+                if (read_pod(*host, ps_ptr + RudeEngineOffsets::kHitPointP2Offset, cur_hp_p2) &&
+                    read_pod(*host, ps_ptr + RudeEngineOffsets::kCapHitPointP2Offset, cap_p2) &&
+                    cap_p2 > 0 && cap_p2 <= 5 && cur_hp_p2 < cap_p2) {
+                    write_pod(*host, ps_ptr + RudeEngineOffsets::kHitPointP2Offset, cap_p2);
+                }
+            }
+            state.hearts = state.max_hearts;
         }
-        state.hearts = state.max_hearts;
     }
 
     if (cheats.infinite_balloons) {

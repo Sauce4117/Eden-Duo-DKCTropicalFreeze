@@ -88,14 +88,26 @@ def is_sane_xyz(x: float, y: float, z: float) -> bool:
 
 def entity_pos_from_magic(room: bytes, magic_pos: int) -> tuple[float, float, float] | None:
     """Extract exact world position from a CEntityGOC record (magic 74 97 49 F1)."""
+    # 1. Primary: entity's own trailing (pos, rot, scale) right before the next ENTITY_MAGIC or RFRM
+    next_em = room.find(ENTITY_MAGIC, magic_pos + 24, min(len(room), magic_pos + 1600))
+    next_rf = room.find(b"RFRM", magic_pos + 24, min(len(room), magic_pos + 1600))
+    cands = [x for x in (next_em, next_rf) if x >= 0]
+    if cands:
+        end_pos = min(cands)
+        if end_pos - magic_pos >= 60:
+            sx, sy, sz = struct.unpack_from(">fff", room, end_pos - 12)
+            if all(math.isfinite(s) and 0.05 <= s <= 20.0 for s in (sx, sy, sz)):
+                x, y, z = struct.unpack_from(">fff", room, end_pos - 36)
+                if is_sane_xyz(x, y, z):
+                    return (x, y, z)
+
     if magic_pos < 64:
         return None
-    # Fast exact check: scale=(1,1,1) at magic-36 -> pos at magic-60
+    # 2. Fallback: preceding transform at magic-60 (scale at magic-36)
     if room[magic_pos - 36 : magic_pos - 24] == SCALE_ONE:
         x, y, z = struct.unpack_from(">fff", room, magic_pos - 60)
         if is_sane_xyz(x, y, z):
             return (x, y, z)
-    # Check non-unit positive scale at magic-36 (e.g. 0.5..10.0)
     sx, sy, sz = struct.unpack_from(">fff", room, magic_pos - 36)
     if all(math.isfinite(s) and 0.05 <= s <= 20.0 for s in (sx, sy, sz)):
         x, y, z = struct.unpack_from(">fff", room, magic_pos - 60)
@@ -112,7 +124,7 @@ def find_be_xyz_strict(sub: bytes) -> tuple[float, float, float] | None:
     return None
 
 
-def find_entity_xyz_by_anchor(room: bytes, anchor_pos: int) -> tuple[float, float, float] | None:
+def find_entity_xyz_by_anchor(room: bytes, anchor_pos: int, allow_raw_scan: bool = True) -> tuple[float, float, float] | None:
     if anchor_pos < 0:
         return None
     # 1. Try owning CEntityGOC magic right before anchor_pos
@@ -134,9 +146,10 @@ def find_entity_xyz_by_anchor(room: bytes, anchor_pos: int) -> tuple[float, floa
                     pp = entity_pos_from_magic(room, pm)
                     if pp is not None:
                         return pp
-                c2 = find_be_xyz_strict(room[p2 : p2 + 300])
-                if c2 is not None:
-                    return c2
+                if allow_raw_scan:
+                    c2 = find_be_xyz_strict(room[p2 : p2 + 300])
+                    if c2 is not None:
+                        return c2
             p2 += 1
     # 2. Fallback: ICTV link or strict BE float scan forward
     m = re.search(rb"ICTV(.)(.{16})", room[anchor_pos : anchor_pos + 160], re.DOTALL)
@@ -153,14 +166,17 @@ def find_entity_xyz_by_anchor(room: bytes, anchor_pos: int) -> tuple[float, floa
                     lp = entity_pos_from_magic(room, lm)
                     if lp is not None:
                         return lp
-                c2 = find_be_xyz_strict(room[lpos : lpos + 300])
-                if c2 is not None:
-                    return c2
+                if allow_raw_scan:
+                    c2 = find_be_xyz_strict(room[lpos : lpos + 300])
+                    if c2 is not None:
+                        return c2
             lpos += 1
-    return find_be_xyz_strict(room[anchor_pos : anchor_pos + 360])
+    return find_be_xyz_strict(room[anchor_pos : anchor_pos + 360]) if allow_raw_scan else None
 
 
-def find_entity_by_name_pattern(room: bytes, pattern: bytes, exclude_sub: bytes = b" - ") -> tuple[float, float, float] | None:
+def find_entity_by_name_pattern(
+    room: bytes, pattern: bytes, exclude_sub: bytes = b" - ", allow_raw_scan: bool = True
+) -> tuple[float, float, float] | None:
     """Find a CEntityGOC whose name matches pattern (skipping sub-components like 'KONG [O] - Render')."""
     for m in re.finditer(pattern, room):
         pos = m.start()
@@ -174,7 +190,7 @@ def find_entity_by_name_pattern(room: bytes, pattern: bytes, exclude_sub: bytes 
         tail = room[m.end() : end]
         if exclude_sub and exclude_sub in tail:
             continue
-        p = find_entity_xyz_by_anchor(room, pos)
+        p = find_entity_xyz_by_anchor(room, pos, allow_raw_scan=allow_raw_scan)
         if p is not None:
             return p
     return None
@@ -189,7 +205,22 @@ def extract_stage_coords(pak_name: str, room: bytes, puz_uids: list[bytes]) -> d
     if start_xyz is None or abs(start_xyz[0]) > 2500.0:
         start_xyz = (0.0, 0.0, 0.0)
 
-    goal_xyz = find_entity_by_name_pattern(room, rb"SlotMachine", exclude_sub=b" - ")
+    goal_xyz = find_entity_by_name_pattern(room, rb"SlotMachine", exclude_sub=b" - ", allow_raw_scan=False)
+    if goal_xyz is None and is_k:
+        # K-Stages end with Trophy-TA Barrel / Trophy-TA - Prize / Relic
+        goal_xyz = find_entity_by_name_pattern(room, rb"Trophy-TA Barrel|Trophy-TA - BarrelTAExploding|Trophy-TA - Prize", exclude_sub=b"", allow_raw_scan=False)
+        if goal_xyz is None:
+            # Fallback to max Puzzle Piece X + 40
+            puz_xs = []
+            for pu in puz_uids:
+                cpos = room.find(b"COMP" + pu)
+                if cpos >= 0:
+                    mpos = room.rfind(ENTITY_MAGIC, max(0, cpos - 350), cpos)
+                    pt = entity_pos_from_magic(room, mpos) if mpos >= 0 else None
+                    if pt is not None and pt[0] > 50.0:
+                        puz_xs.append(pt[0])
+            if puz_xs:
+                goal_xyz = (max(puz_xs) + 40.0, start_xyz[1], start_xyz[2])
     if goal_xyz is None or abs(goal_xyz[0]) > 3500.0:
         goal_xyz = None
     if goal_xyz is None or (abs(goal_xyz[0] - start_xyz[0]) < 50.0 and abs(goal_xyz[1] - start_xyz[1]) < 50.0):
@@ -200,7 +231,7 @@ def extract_stage_coords(pak_name: str, room: bytes, puz_uids: list[bytes]) -> d
     if not is_boss and not is_k:
         for idx, letter in enumerate((b"K", b"O", b"N", b"G")):
             pat = re.escape(b"KONG [" + letter + b"]")
-            kong_pts[idx] = find_entity_by_name_pattern(room, pat, exclude_sub=b" - ")
+            kong_pts[idx] = find_entity_by_name_pattern(room, pat, exclude_sub=b" - ", allow_raw_scan=False)
         # Fallback for any missing or near-zero (local-offset) letter: check ObjectFollow - KONG Letter
         for idx, letter in enumerate((b"K", b"O", b"N", b"G")):
             pt = kong_pts[idx]
@@ -213,7 +244,7 @@ def extract_stage_coords(pak_name: str, room: bytes, puz_uids: list[bytes]) -> d
                     if c is not None and abs(c[0] - start_xyz[0]) >= 15.0:
                         kong_pts[idx] = c
                         break
-                c = find_entity_xyz_by_anchor(room, m.start())
+                c = find_entity_xyz_by_anchor(room, m.start(), allow_raw_scan=False)
                 if c is not None and abs(c[0] - start_xyz[0]) >= 15.0:
                     kong_pts[idx] = c
                     break
@@ -236,7 +267,7 @@ def extract_stage_coords(pak_name: str, room: bytes, puz_uids: list[bytes]) -> d
         )
         if not is_bonus_puz and (pt is None or abs(pt[0] - start_xyz[0]) < 1.0):
             rpos = room.find(pu)
-            pt2 = find_entity_xyz_by_anchor(room, rpos) if rpos >= 0 else None
+            pt2 = find_entity_xyz_by_anchor(room, rpos, allow_raw_scan=False) if rpos >= 0 else None
             if pt2 is not None and abs(pt2[0] - start_xyz[0]) >= 10.0:
                 pt = pt2
         puz_entries.append((pu, pt, is_bonus_puz))
@@ -290,15 +321,58 @@ def extract_stage_coords(pak_name: str, room: bytes, puz_uids: list[bytes]) -> d
             return fallback_t
         return max(0.02, min(0.98, t))
 
-    kong_norm = [norm_coord(kong_pts[i], 0.18 + i * 0.21) for i in range(4)]
+    kong_raw: list[float | None] = [
+        norm_coord(kong_pts[i], -1.0) if kong_pts[i] is not None else None for i in range(4)
+    ]
+    kong_raw = [t if (t is not None and 0.02 <= t <= 0.98) else None for t in kong_raw]
+
+    # Keep the longest strictly increasing subset of real KONG letters (K < O < N < G),
+    # then interpolate any missing/spline-attached letters between their valid neighbors.
+    valid_idxs = [i for i, t in enumerate(kong_raw) if t is not None]
+    best_chain: list[int] = []
+    for mask in range(1, 16):
+        chain = [i for i in valid_idxs if mask & (1 << i)]
+        if len(chain) != bin(mask).count("1"):
+            continue
+        if all(kong_raw[chain[j]] + 0.04 <= kong_raw[chain[j + 1]] for j in range(len(chain) - 1)):
+            if len(chain) > len(best_chain):
+                best_chain = chain
+    kong_norm = [0.18 + i * 0.21 for i in range(4)]
+    if best_chain:
+        for i in best_chain:
+            kong_norm[i] = float(kong_raw[i])  # type: ignore[arg-type]
+        # Interpolate gaps before first anchor, between anchors, and after last anchor
+        first_i = best_chain[0]
+        if first_i > 0:
+            lo = 0.04
+            hi = kong_norm[first_i]
+            for j in range(first_i):
+                kong_norm[j] = lo + (hi - lo) * ((j + 1) / (first_i + 1))
+        for k in range(len(best_chain) - 1):
+            a, b = best_chain[k], best_chain[k + 1]
+            if b - a > 1:
+                for j in range(a + 1, b):
+                    kong_norm[j] = kong_norm[a] + (kong_norm[b] - kong_norm[a]) * ((j - a) / (b - a))
+        last_i = best_chain[-1]
+        if last_i < 3:
+            lo = min(kong_norm[last_i], 0.98 - 0.02 * (3 - last_i))
+            kong_norm[last_i] = lo
+            hi = 0.98
+            for j in range(last_i + 1, 4):
+                kong_norm[j] = lo + (hi - lo) * ((j - last_i) / (3 - last_i))
+            # Ensure earlier elements remain strictly smaller if last_i was clamped
+            for j in range(last_i - 1, -1, -1):
+                if kong_norm[j] >= kong_norm[j + 1] - 0.02:
+                    kong_norm[j] = max(0.02, kong_norm[j + 1] - 0.02)
 
     # Normalize & deduplicate Bonus Room entrance t-values
     bonus_t_raw: list[float] = []
     for pt in bonus_pts:
         t = norm_coord(pt, -1.0)
-        if 0.03 <= t <= 0.97:
-            if not any(abs(t - ex) < 0.04 for ex in bonus_t_raw):
-                bonus_t_raw.append(t)
+        if 0.01 <= t <= 0.99:
+            t_clamped = max(0.02, min(0.98, t))
+            if not any(abs(t_clamped - ex) < 0.04 for ex in bonus_t_raw):
+                bonus_t_raw.append(t_clamped)
     bonus_t_raw.sort()
 
     # Secret Exit portal coordinate: prefer in-level Portal_FX (0.05..0.98), else secondary SlotMachineOnly

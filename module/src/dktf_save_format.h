@@ -47,6 +47,11 @@ enum class ModalTab : uint8_t {
     Cheats = 1,
 };
 
+enum class TrackerViewMode : uint8_t {
+    Fit = 0,
+    Follow = 1,
+};
+
 // Verified Big-Endian binary offsets in save.bin (262,144 bytes, RUDE engine)
 struct SaveBinOffsets {
     static constexpr size_t kFileSize          = 0x40000; // 262,144 bytes
@@ -113,6 +118,8 @@ struct DktfLiveState {
     bool live_secret_exit_triggered = false;
     float dk_world_coord = 0.0f;      // Live DK X (or Y on vertical stages) world coordinate
     bool has_live_dk_coord = false;   // True when live/mock DK position is active
+    bool in_bonus_room = false;       // True when DK is inside an off-map Bonus Room
+    int8_t active_bonus_idx = -1;     // 0..2 when snapped to B1..B3 entrance, -1 otherwise
 
     // Player & Buddy Kong loadout
     BuddyKong buddy = BuddyKong::SoloDK;
@@ -145,8 +152,11 @@ struct DktfUiState {
     UiTab active_tab = UiTab::Stage;
     bool modal_open = false;
     bool show_live_tracker_overlay = false;
+    TrackerViewMode tracker_view_mode = TrackerViewMode::Fit;
     ModalTab modal_tab = ModalTab::Settings;
     int world_map_scroll = 0;
+    float tracker_cam_t = 0.0f;
+    bool has_tracker_cam_t = false;
     DktfSettings settings{};
     DktfCheats cheats{};
 };

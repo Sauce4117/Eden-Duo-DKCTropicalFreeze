@@ -880,7 +880,7 @@ void draw_title_card(Canvas& c, const char* pill_text) {
 
 void draw_title_screen(Canvas& c) {
     draw_volcanic_background(c);
-    draw_title_card(c, "v0.3.0  -  WAITING FOR ACTIVE SAVE SLOT...");
+    draw_title_card(c, "v0.4.0  -  WAITING FOR ACTIVE SAVE SLOT...");
 }
 
 void draw_header(Canvas& c, const DktfLiveState& state) {
@@ -1009,8 +1009,6 @@ void draw_exit_and_bonus_cards(Canvas& c, int y, int h, const StageMeta& meta, c
             std::snprintf(live_b, sizeof(live_b), "%u / %u THIS RUN",
                           state.live_bonus_cleared, meta.bonus_rooms);
             draw_text(c, 656, y + 128, live_b, 3, theme::CanopyEmerald);
-        } else {
-            draw_text(c, 656, y + 128, "Not tracked after stage exit", 2, theme::TextMuted);
         }
     }
 }
@@ -1095,32 +1093,31 @@ void draw_stage_tab(Canvas& c, const DktfLiveState& state, const DktfUiState& ui
     // 3. Stage Secrets Row: EXIT STATUS (left) & BONUS ROOMS (right) (y=638..858, h=220)
     draw_exit_and_bonus_cards(c, 638, 220, meta, rec, state, ui.settings.show_ta_targets_in_stage);
 
-    // 4. Full-width Launcher Plank Button (50% taller: y=874..976, h=102, greyed out when not in a level)
-    const bool in_level = !state.on_world_map &&
-                          state.active_stage_idx >= 0 &&
-                          state.active_stage_idx < static_cast<int>(kStageCount);
+    // 4. Full-width Launcher Plank Button (50% taller: y=874..976, h=102; enabled for any playable stage)
+    const bool tracker_available = state.active_stage_idx >= 0 &&
+                                   state.active_stage_idx < static_cast<int>(kStageCount);
     const int btn_x = 28;
     const int btn_y = 874;
     const int btn_w = 1184;
     const int btn_h = 102;
     fill_round_rect(c, btn_x + 2, btn_y + 4, btn_w, btn_h, 14, Rgba{8, 10, 12, 160});
     fill_round_rect(c, btn_x, btn_y, btn_w, btn_h, 14,
-                    in_level ? Rgba{0x4E, 0x35, 0x22, 255} : theme::TeakPanel);
+                    tracker_available ? Rgba{0x4E, 0x35, 0x22, 255} : theme::TeakPanel);
     fill_rect(c, btn_x + 14, btn_y + 24, btn_w - 28, 2, Rgba{0x3A, 0x26, 0x16, 140});
     fill_rect(c, btn_x + 14, btn_y + 74, btn_w - 28, 2, Rgba{0x3A, 0x26, 0x16, 140});
     stroke_round_rect(c, btn_x, btn_y, btn_w, btn_h, 14, 3,
-                      in_level ? theme::BrassHighlight : theme::BronzeBorder);
+                      tracker_available ? theme::BrassHighlight : theme::BronzeBorder);
     draw_corner_rivets(c, btn_x, btn_y, btn_w, btn_h, 16, 4.0f,
-                       in_level ? theme::BrassHighlight : theme::BronzeBorder);
-    const char* tracker_lbl = "SHOW LIVE PROGRESS TRACKER";
+                       tracker_available ? theme::BrassHighlight : theme::BronzeBorder);
+    const char* tracker_lbl = "SHOW LIVE PROGRESS (EXPERIMENTAL)";
     constexpr int kBarrelW = 38;
     constexpr int kBarrelH = 46;
     constexpr int kBarrelGap = 20;
     const int total_w = kBarrelW + kBarrelGap + measure_text_w(tracker_lbl, 4);
     const int gx = 620 - total_w / 2;
-    draw_mini_dk_barrel(c, gx + kBarrelW / 2, btn_y + btn_h / 2, kBarrelW, kBarrelH, in_level);
+    draw_mini_dk_barrel(c, gx + kBarrelW / 2, btn_y + btn_h / 2, kBarrelW, kBarrelH, tracker_available);
     draw_text(c, gx + kBarrelW + kBarrelGap, btn_y + 37, tracker_lbl, 4,
-              in_level ? theme::TextPrimary : theme::TextDim);
+              tracker_available ? theme::TextPrimary : theme::TextDim);
 }
 
 void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const DktfUiState& ui) {
@@ -1152,17 +1149,16 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
     const bool has_live_coord = state.has_live_dk_coord && valid_span;
 
     float raw_t = 0.0f;
-    bool in_bonus = false;
+    const bool in_bonus = state.in_bonus_room;
     if (has_live_coord) {
         raw_t = (state.dk_world_coord - coords.start_coord) / span;
-        in_bonus = (raw_t < -0.15f || raw_t > 1.15f);
     }
     const float dk_t = std::clamp(raw_t, 0.0f, 1.0f);
     const int dk_pct = static_cast<int>(std::lround(dk_t * 100.0f));
 
     // Header Row (y=80..152, 1-line title + +/- 5% position note in top-row level name style)
     draw_text(c, 44, 104, "LIVE PROGRESS TRACKER", 3, theme::BananaAmber);
-    draw_text(c, 452, 104, "note: position percentages are +/- 5%", 3, theme::TextPrimary);
+    draw_text(c, 452, 104, "note, position percentages are +/- 5%", 3, theme::TextPrimary);
 
     // Square bronze/terracotta X close button (x=1144, y=90, 56x56)
     fill_round_rect(c, 1144, 90, 56, 56, 10, Rgba{0x7A, 0x2A, 0x22, 255});
@@ -1175,6 +1171,9 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
     char dk_badge[24];
     if (!has_live_coord)
         std::snprintf(dk_badge, sizeof(dk_badge), "DK: --%%");
+    else if (in_bonus && state.active_bonus_idx >= 0)
+        std::snprintf(dk_badge, sizeof(dk_badge), "DK: B%d (%d%%)",
+                      static_cast<int>(state.active_bonus_idx) + 1, dk_pct);
     else if (in_bonus)
         std::snprintf(dk_badge, sizeof(dk_badge), "DK: BONUS");
     else
@@ -1183,45 +1182,132 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
     stroke_round_rect(c, 44, 166, 224, 52, 10, 2, has_live_coord ? theme::BananaAmber : theme::BronzeBorder);
     draw_text_centered(c, 156, 182, dk_badge, 3, has_live_coord ? theme::BananaAmber : theme::TextMuted);
 
-    // Expanded Horizontal Telemetry Track
-    const int track_x = 166;
-    const int track_w = 908;
-    const int track_y = 408;
-
-    // Identical START (0%) & GOAL (100%) anchor boxes
-    fill_round_rect(c, 48, track_y - 23, 108, 60, 10, theme::TeakPanel);
-    stroke_round_rect(c, 48, track_y - 23, 108, 60, 10, 2, theme::BrassHighlight);
-    draw_text_centered(c, 102, track_y - 10, "START", 2, theme::TextPrimary);
-    draw_text_centered(c, 102, track_y + 12, "(0%)", 2, theme::TextMuted);
-
-    fill_round_rect(c, 1084, track_y - 23, 108, 60, 10, theme::TeakPanel);
-    stroke_round_rect(c, 1084, track_y - 23, 108, 60, 10, 2, theme::BrassHighlight);
-    draw_text_centered(c, 1138, track_y - 10, "GOAL", 2, theme::BananaAmber);
-    draw_text_centered(c, 1138, track_y + 12, "(100%)", 2, theme::TextMuted);
-
-    // Track bar
-    fill_round_rect(c, track_x, track_y, track_w, 14, 7, theme::RecessedStone);
-    stroke_round_rect(c, track_x, track_y, track_w, 14, 7, 2, theme::BronzeBorder);
-    if (has_live_coord) {
-        const int fill_w = std::max(10, static_cast<int>(dk_t * track_w));
-        fill_round_rect(c, track_x + 2, track_y + 2, fill_w - 4, 10, 5, theme::BananaAmber);
+    // Top-right [ FIT | FOLLOW ] segmented mode toggle (x=956..1200, y=166..218) — hidden when outside a stage / no live coords
+    const bool show_view_toggle = !state.on_world_map && has_live_coord;
+    const bool follow_selected = show_view_toggle && (ui.tracker_view_mode == TrackerViewMode::Follow);
+    const bool follow_active = follow_selected;
+    if (show_view_toggle) {
+        fill_round_rect(c, 956, 166, 244, 52, 10, theme::TeakPanel);
+        stroke_round_rect(c, 956, 166, 244, 52, 10, 2, theme::BronzeBorder);
+        if (!follow_selected) {
+            fill_round_rect(c, 958, 168, 120, 48, 8, theme::DriftwoodElevated);
+            stroke_round_rect(c, 958, 168, 120, 48, 8, 2, theme::BananaAmber);
+        } else {
+            fill_round_rect(c, 1078, 168, 120, 48, 8, theme::DriftwoodElevated);
+            stroke_round_rect(c, 1078, 168, 120, 48, 8, 2, theme::BananaAmber);
+        }
+        draw_text_centered(c, 1017, 183, "FIT", 2, !follow_selected ? theme::BananaAmber : theme::TextMuted);
+        draw_text_centered(c, 1139, 183, "FOLLOW", 2, follow_selected ? theme::BananaAmber : theme::TextMuted);
     }
 
-    // Above track: Larger 76px K-O-N-G letter tiles with non-overlapping dogleg lanes
+    // Viewport & Camera Window Math
+    constexpr float kBehindSpan = 0.12f;
+    constexpr float kWindowSpan = 0.40f; // 12% behind + 28% ahead (2.5x zoom)
+    const float cam_t = ui.has_tracker_cam_t ? ui.tracker_cam_t : dk_t;
+    const float view_t0 = follow_active ? std::clamp(cam_t - kBehindSpan, 0.0f, 1.0f - kWindowSpan) : 0.0f;
+    const float view_t1 = follow_active ? (view_t0 + kWindowSpan) : 1.0f;
+    const int view_x = 166;
+    const int view_w = 908;
+    const int track_y = 426;
+
+    auto t_to_x = [&](float t) -> int {
+        return view_x + static_cast<int>(std::lround(((t - view_t0) / (view_t1 - view_t0)) * view_w));
+    };
+
+    if (follow_active) {
+        char win_buf[32];
+        const int p0 = static_cast<int>(std::lround(view_t0 * 100.0f));
+        const int p1 = static_cast<int>(std::lround(view_t1 * 100.0f));
+        std::snprintf(win_buf, sizeof(win_buf), "VIEW: %d%% - %d%%", p0, p1);
+        fill_round_rect(c, 284, 166, 256, 52, 10, theme::TeakPanel);
+        stroke_round_rect(c, 284, 166, 256, 52, 10, 2, theme::BronzeBorder);
+        draw_text_centered(c, 412, 184, win_buf, 2, theme::TextMuted);
+    }
+
+    if (follow_active) {
+        // Clip scrolling track/collectibles strictly between top controls (y=226) and bottom cards (y=734)
+        c.set_clip(44, 226, 1156, 508);
+    }
+
+    // Track bar & identical 108x60 START/GOAL anchor boxes in both FIT and FOLLOW
+    if (!follow_active) {
+        fill_round_rect(c, 48, track_y - 23, 108, 60, 10, theme::TeakPanel);
+        stroke_round_rect(c, 48, track_y - 23, 108, 60, 10, 2, theme::BrassHighlight);
+        draw_text_centered(c, 102, track_y - 10, "START", 2, theme::TextPrimary);
+        draw_text_centered(c, 102, track_y + 12, "(0%)", 2, theme::TextMuted);
+
+        fill_round_rect(c, 1084, track_y - 23, 108, 60, 10, theme::TeakPanel);
+        stroke_round_rect(c, 1084, track_y - 23, 108, 60, 10, 2, theme::BrassHighlight);
+        draw_text_centered(c, 1138, track_y - 10, "GOAL", 2, theme::BananaAmber);
+        draw_text_centered(c, 1138, track_y + 12, "(100%)", 2, theme::TextMuted);
+
+        fill_round_rect(c, view_x, track_y, view_w, 14, 7, theme::RecessedStone);
+        stroke_round_rect(c, view_x, track_y, view_w, 14, 7, 2, theme::BronzeBorder);
+        if (has_live_coord) {
+            const int fill_w = std::max(10, static_cast<int>(dk_t * view_w));
+            fill_round_rect(c, view_x + 2, track_y + 2, fill_w - 4, 10, 5, theme::BananaAmber);
+        }
+    } else {
+        const int x0 = t_to_x(0.0f);
+        const int x1 = t_to_x(1.0f);
+        const int bar_x = std::max(44, x0);
+        const int bar_r = std::min(1200, x1);
+        if (bar_r > bar_x) {
+            fill_round_rect(c, bar_x, track_y, bar_r - bar_x, 14, 7, theme::RecessedStone);
+            stroke_round_rect(c, bar_x, track_y, bar_r - bar_x, 14, 7, 2, theme::BronzeBorder);
+        }
+        if (has_live_coord) {
+            const int x_dk = t_to_x(dk_t);
+            const int fill_l = std::max(46, x0 + 2);
+            const int fill_r = std::min(1198, x_dk);
+            if (fill_r > fill_l) {
+                fill_round_rect(c, fill_l, track_y + 2, fill_r - fill_l, 10, 5, theme::BananaAmber);
+            }
+        }
+        // Subtle 5% ruler ticks inside the track bar
+        for (int p = 5; p <= 95; p += 5) {
+            const float pt = static_cast<float>(p) / 100.0f;
+            const int tx = t_to_x(pt);
+            if (tx >= 46 && tx <= 1198) {
+                const bool major = (p % 10 == 0);
+                fill_rect(c, tx - 1, track_y + (major ? 1 : 3), 2, major ? 12 : 8,
+                          major ? Rgba{0x8E, 0x7A, 0x62, 190} : Rgba{0x6E, 0x5C, 0x48, 140});
+            }
+        }
+        // Identical 108x60 START (0%) & GOAL (100%) anchor boxes scrolling at the ends of the track
+        const int sx_box = x0 - 118;
+        if (sx_box + 108 >= 44 && sx_box <= 1200) {
+            fill_round_rect(c, sx_box, track_y - 23, 108, 60, 10, theme::TeakPanel);
+            stroke_round_rect(c, sx_box, track_y - 23, 108, 60, 10, 2, theme::BrassHighlight);
+            draw_text_centered(c, sx_box + 54, track_y - 10, "START", 2, theme::TextPrimary);
+            draw_text_centered(c, sx_box + 54, track_y + 12, "(0%)", 2, theme::TextMuted);
+        }
+        const int gx_box = x1 + 10;
+        if (gx_box + 108 >= 44 && gx_box <= 1200) {
+            fill_round_rect(c, gx_box, track_y - 23, 108, 60, 10, theme::TeakPanel);
+            stroke_round_rect(c, gx_box, track_y - 23, 108, 60, 10, 2, theme::BrassHighlight);
+            draw_text_centered(c, gx_box + 54, track_y - 10, "GOAL", 2, theme::BananaAmber);
+            draw_text_centered(c, gx_box + 54, track_y + 12, "(100%)", 2, theme::TextMuted);
+        }
+    }
+
+    // Above track: K-O-N-G letter tiles (y=256, below controls row y=166..218) with non-overlapping doglegs
     int kong_pin_x[4]{};
     int kong_pin_n = 0;
     const char letters[4] = {'K', 'O', 'N', 'G'};
     if (!meta.has_kong_letters) {
-        draw_text_centered(c, 620, 266,
+        if (follow_active) c.clear_clip();
+        draw_text_centered(c, 620, 276,
                            meta.is_boss ? "BOSS STAGE - NO K-O-N-G LETTERS"
                                         : (meta.is_k_stage ? "SECRET K-STAGE - NO K-O-N-G LETTERS"
                                                            : "NO K-O-N-G LETTERS IN THIS STAGE"),
                            3, theme::TextMuted);
+        if (follow_active) c.set_clip(44, 226, 1156, 508);
     } else {
         int tile_x[4]{};
         for (int i = 0; i < 4; ++i) {
             const float kt = std::clamp(coords.kong_t[i], 0.02f, 0.98f);
-            kong_pin_x[i] = track_x + static_cast<int>(kt * track_w);
+            kong_pin_x[i] = t_to_x(kt);
             tile_x[i] = kong_pin_x[i];
         }
         kong_pin_n = 4;
@@ -1230,8 +1316,8 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
                 tile_x[i] = tile_x[i - 1] + 96;
             }
         }
-        if (tile_x[3] > track_x + track_w - 42) {
-            tile_x[3] = track_x + track_w - 42;
+        if (!follow_active && tile_x[3] > view_x + view_w - 42) {
+            tile_x[3] = view_x + view_w - 42;
             for (int i = 2; i >= 0; --i) {
                 if (tile_x[i + 1] - tile_x[i] < 96)
                     tile_x[i] = tile_x[i + 1] - 96;
@@ -1240,6 +1326,9 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
 
         for (int i = 0; i < 4; ++i) {
             const float kt = std::clamp(coords.kong_t[i], 0.02f, 0.98f);
+            if (follow_active && (tile_x[i] < -10 || tile_x[i] > 1250) && (kong_pin_x[i] < -10 || kong_pin_x[i] > 1250)) {
+                continue;
+            }
             const int pct = static_cast<int>(std::lround(kt * 100.0f));
             const uint8_t bit = static_cast<uint8_t>(1u << i);
             KongTileState kst = KongTileState::Uncollected;
@@ -1254,19 +1343,19 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
                                             : (missed ? theme::BarrelCrimson : theme::TextDim);
 
             if (tile_x[i] == kong_pin_x[i]) {
-                draw_dashed_line_v(c, kong_pin_x[i], 292, track_y - 4, 2, 5, 4, line_col);
+                draw_dashed_line_v(c, kong_pin_x[i], 328, track_y - 4, 2, 5, 4, line_col);
             } else {
-                const int mid_y = 312 + i * 10;
-                draw_dashed_line_v(c, tile_x[i], 292, mid_y, 2, 5, 4, line_col);
+                const int mid_y = 336 + i * 7;
+                draw_dashed_line_v(c, tile_x[i], 328, mid_y, 2, 5, 4, line_col);
                 draw_dashed_line_h(c, tile_x[i], kong_pin_x[i], mid_y, 2, 5, 4, line_col);
                 draw_dashed_line_v(c, kong_pin_x[i], mid_y, track_y - 4, 2, 5, 4, line_col);
             }
             fill_circle(c, static_cast<float>(kong_pin_x[i]), static_cast<float>(track_y - 4), 5.0f, line_col);
 
-            draw_kong_tile(c, tile_x[i], 224, 76, letters[i], 0.0f, kst);
+            draw_kong_tile(c, tile_x[i], 268, 68, letters[i], 0.0f, kst);
             char pct_buf[12];
             std::snprintf(pct_buf, sizeof(pct_buf), "%d%%", pct);
-            draw_text_centered(c, tile_x[i], 272, pct_buf, 2,
+            draw_text_centered(c, tile_x[i], 308, pct_buf, 2,
                                collected ? theme::BananaAmber : theme::TextMuted);
         }
     }
@@ -1276,37 +1365,41 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
     struct MarkerBox { int x0; int x1; };
     MarkerBox placed_boxes[4]{};
     int placed_n = 0;
+    const int clamp_l = follow_active ? 36 : view_x;
+    const int clamp_r = follow_active ? 1204 : (view_x + view_w);
 
     auto nudge_away_from_pins = [&](int cx, int w) -> int {
-        int bx = std::clamp(cx - w / 2, track_x, track_x + track_w - w);
+        int bx = std::clamp(cx - w / 2, clamp_l, clamp_r - w);
         for (int pass = 0; pass < 3; ++pass) {
             for (int k = 0; k < kong_pin_n; ++k) {
                 if (kong_pin_x[k] >= bx - 6 && kong_pin_x[k] <= bx + w + 6) {
                     const int left_cand = kong_pin_x[k] - w - 8;
                     const int right_cand = kong_pin_x[k] + 8;
                     if (std::abs(left_cand + w / 2 - cx) <= std::abs(right_cand + w / 2 - cx) &&
-                        left_cand >= track_x) {
+                        left_cand >= clamp_l) {
                         bx = left_cand;
-                    } else if (right_cand + w <= track_x + track_w) {
+                    } else if (right_cand + w <= clamp_r) {
                         bx = right_cand;
                     }
                 }
             }
             for (int p = 0; p < placed_n; ++p) {
                 if (bx < placed_boxes[p].x1 + 6 && bx + w > placed_boxes[p].x0 - 6) {
-                    if (placed_boxes[p].x0 - w - 6 >= track_x)
+                    if (placed_boxes[p].x0 - w - 6 >= clamp_l)
                         bx = placed_boxes[p].x0 - w - 6;
-                    else if (placed_boxes[p].x1 + 6 + w <= track_x + track_w)
+                    else if (placed_boxes[p].x1 + 6 + w <= clamp_r)
                         bx = placed_boxes[p].x1 + 6;
                 }
             }
         }
-        return std::clamp(bx, track_x, track_x + track_w - w);
+        return std::clamp(bx, clamp_l, clamp_r - w);
     };
 
     for (uint8_t bi = 0; bi < coords.bonus_count && bi < 3; ++bi) {
         const float bt = std::clamp(coords.bonus_t[bi], 0.03f, 0.97f);
-        const int bx = track_x + static_cast<int>(bt * track_w);
+        const int bx = t_to_x(bt);
+        if (follow_active && (bx < -40 || bx > 1280))
+            continue;
         const bool b_cleared = (static_cast<int>(bi) < b_done_trk);
         const Rgba b_bg = b_cleared ? theme::CanopyEmeraldDark : theme::TeakPanel;
         const Rgba b_rim = b_cleared ? theme::CanopyEmerald : theme::BronzeBorder;
@@ -1327,23 +1420,27 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
     // Secret Exit flag pin — says "EXIT", scale 2, always white text, shifted up above DK barrel
     if (meta.has_secret_exit && coords.secret_exit_t > 0.01f) {
         const float st = std::clamp(coords.secret_exit_t, 0.05f, 0.95f);
-        const int sx = track_x + static_cast<int>(st * track_w);
-        const bool sec_found = rec.secret_exit_found || state.live_secret_exit_triggered;
-        const Rgba s_bg = sec_found ? theme::CanopyEmeraldDark : theme::TeakPanel;
-        const Rgba s_rim = sec_found ? theme::CanopyEmerald : theme::BronzeBorder;
+        const int sx = t_to_x(st);
+        if (!follow_active || (sx >= -40 && sx <= 1280)) {
+            const bool sec_found = rec.secret_exit_found || state.live_secret_exit_triggered;
+            const Rgba s_bg = sec_found ? theme::CanopyEmeraldDark : theme::TeakPanel;
+            const Rgba s_rim = sec_found ? theme::CanopyEmerald : theme::BronzeBorder;
 
-        const int sw = 72;
-        const int sbox_x = nudge_away_from_pins(sx, sw);
-        fill_rect(c, sx - 1, track_y - 26, 2, 26, s_rim);
-        fill_circle(c, static_cast<float>(sx), static_cast<float>(track_y + 7), 5.0f, s_rim);
-        fill_round_rect(c, sbox_x, track_y - 56, sw, 30, 7, s_bg);
-        stroke_round_rect(c, sbox_x, track_y - 56, sw, 30, 7, 2, s_rim);
-        draw_text_centered(c, sbox_x + sw / 2, track_y - 48, "EXIT", 2, theme::TextPrimary);
+            const int sw = 72;
+            const int sbox_x = nudge_away_from_pins(sx, sw);
+            fill_rect(c, sx - 1, track_y - 26, 2, 26, s_rim);
+            fill_circle(c, static_cast<float>(sx), static_cast<float>(track_y + 7), 5.0f, s_rim);
+            fill_round_rect(c, sbox_x, track_y - 56, sw, 30, 7, s_bg);
+            stroke_round_rect(c, sbox_x, track_y - 56, sw, 30, 7, 2, s_rim);
+            draw_text_centered(c, sbox_x + sw / 2, track_y - 48, "EXIT", 2, theme::TextPrimary);
+        }
     }
 
     // Below track: Larger 76px Puzzle Pieces #1..#N with dedicated non-overlapping dogleg lanes
     if (meta.puzzle_pieces == 0) {
+        if (follow_active) c.clear_clip();
         draw_text_centered(c, 620, 560, "BOSS STAGE - NO PUZZLE PIECES", 4, theme::TextMuted);
+        if (follow_active) c.set_clip(44, 226, 1156, 508);
     } else {
         const int count = meta.puzzle_pieces;
         const int spacing = (count <= 5) ? 184 : (count <= 7 ? 148 : 118);
@@ -1351,13 +1448,26 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
         const int piece_cy = 636;
         const int piece_sz = 76;
 
+        int piece_x_arr[9]{};
+        int pin_x_arr[9]{};
+        for (int i = 0; i < count; ++i) {
+            const float pt = std::clamp(coords.puzzle_t[i], 0.02f, 0.98f);
+            pin_x_arr[i] = t_to_x(pt);
+            piece_x_arr[i] = follow_active ? pin_x_arr[i] : (start_x + i * spacing);
+        }
+        if (follow_active) {
+            // Keep pieces centered on their true track positions unless closer than 98px
+            for (int i = 1; i < count; ++i) {
+                if (piece_x_arr[i] - piece_x_arr[i - 1] < 98) {
+                    piece_x_arr[i] = piece_x_arr[i - 1] + 98;
+                }
+            }
+        }
+
         int left_rank = 0;
         int right_total = 0;
         for (int i = 0; i < count; ++i) {
-            const float pt = std::clamp(coords.puzzle_t[i], 0.02f, 0.98f);
-            const int pin_x = track_x + static_cast<int>(pt * track_w);
-            const int piece_x = start_x + i * spacing;
-            if (piece_x >= pin_x)
+            if (piece_x_arr[i] >= pin_x_arr[i])
                 ++right_total;
         }
         int right_seen = 0;
@@ -1365,8 +1475,21 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
         for (int i = 0; i < count; ++i) {
             const float pt = std::clamp(coords.puzzle_t[i], 0.02f, 0.98f);
             const int pct = static_cast<int>(std::lround(pt * 100.0f));
-            const int pin_x = track_x + static_cast<int>(pt * track_w);
-            const int piece_x = start_x + i * spacing;
+            const int pin_x = pin_x_arr[i];
+            const int piece_x = piece_x_arr[i];
+
+            // Advance monotone lane indices consistently before culling off-screen items
+            int lane_idx = 0;
+            if (piece_x >= pin_x) {
+                lane_idx = (right_total - 1) - right_seen;
+                ++right_seen;
+            } else {
+                lane_idx = left_rank;
+                ++left_rank;
+            }
+            if (follow_active && (piece_x < -10 || piece_x > 1250) && (pin_x < -10 || pin_x > 1250)) {
+                continue;
+            }
 
             const uint16_t bit = static_cast<uint16_t>(1u << i);
             PuzzleSlotState pst = PuzzleSlotState::Missing;
@@ -1383,20 +1506,14 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
                                              ? theme::BananaAmber
                                              : (missed ? theme::BarrelCrimson : theme::TextDim));
 
-            // Monotone non-crossing dogleg routing:
-            // Rightward edges (piece_x >= pin_x) use decreasing jog_y; leftward edges use increasing jog_y.
-            int lane_idx = 0;
-            if (piece_x >= pin_x) {
-                lane_idx = (right_total - 1) - right_seen;
-                ++right_seen;
+            if (follow_active && piece_x == pin_x) {
+                draw_dashed_line_v(c, pin_x, track_y + 18, piece_cy - 40, 2, 5, 4, conn_col);
             } else {
-                lane_idx = left_rank;
-                ++left_rank;
+                const int jog_y = 446 + lane_idx * 14;
+                draw_dashed_line_v(c, pin_x, track_y + 18, jog_y, 2, 5, 4, conn_col);
+                draw_dashed_line_h(c, pin_x, piece_x, jog_y, 2, 5, 4, conn_col);
+                draw_dashed_line_v(c, piece_x, jog_y, piece_cy - 40, 2, 5, 4, conn_col);
             }
-            const int jog_y = 436 + lane_idx * 16;
-            draw_dashed_line_v(c, pin_x, track_y + 18, jog_y, 2, 5, 4, conn_col);
-            draw_dashed_line_h(c, pin_x, piece_x, jog_y, 2, 5, 4, conn_col);
-            draw_dashed_line_v(c, piece_x, jog_y, piece_cy - 40, 2, 5, 4, conn_col);
             fill_circle(c, static_cast<float>(pin_x), static_cast<float>(track_y + 18), 5.0f, conn_col);
 
             draw_puzzle_piece(c, piece_x, piece_cy, piece_sz, i + 1, pst, true);
@@ -1414,11 +1531,15 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
 
     // Live DK Barrel cursor (drawn last on track; percentage is pinned top-left)
     if (has_live_coord) {
-        const int dk_px = track_x + static_cast<int>(dk_t * track_w);
+        const int dk_px = t_to_x(dk_t);
         const int dk_cy = track_y + 7;
         fill_circle(c, static_cast<float>(dk_px), static_cast<float>(dk_cy), 24.0f,
                     Rgba{0xF5, 0xB8, 0x2E, 80});
         draw_mini_dk_barrel(c, dk_px, dk_cy, 32, 38);
+    }
+
+    if (follow_active) {
+        c.clear_clip();
     }
 
     // Bottom Row: Identical EXIT STATUS & BONUS ROOMS cards from the LEVEL tab (y=746..958, h=212)

@@ -3,7 +3,7 @@
   "type": "dual-screen-mod",
   "title_id": "0100C1F0051B6000",
   "name": "TropicalFreeze",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "requires_module": true,
   "min_runtime": 18,
   "module": {
@@ -15,7 +15,7 @@
     "libraries": {
       "android-arm64-v8a": {
         "path": "modules/android-arm64-v8a/0100C1F0051B6000.so",
-        "sha256": "bff54737e245e247a31d8442950c35955908927c9b3a5a09a3bf1861221e6014"
+        "sha256": "e8d4c0f33bb78278fe24ef76ccb13721ac1b55022eb16e47be75d9de9f363b79"
       }
     }
   }
