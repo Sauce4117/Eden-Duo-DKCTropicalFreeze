@@ -467,6 +467,14 @@ EdenDsmodBool OnAction(void* instance, const char* action, int64_t argument) {
             (prof == dktf::MockProfile::SaveB) ? dktf::SaveModeLayer::HardMode : dktf::SaveModeLayer::NormalMode;
         return EDEN_DSMOD_TRUE;
     }
+    if (act == "qa_set_non_playable") {
+        inst->reader.set_mock_non_playable_node(argument != 0);
+        inst->reader.poll(nullptr, inst->live_state);
+        inst->ui_state.modal_open = false;
+        inst->ui_state.show_live_tracker_overlay = false;
+        inst->ui_state.active_tab = dktf::UiTab::Stage;
+        return EDEN_DSMOD_TRUE;
+    }
     return EDEN_DSMOD_FALSE;
 }
 

@@ -199,6 +199,10 @@ int main(int argc, char** argv) {
     ext->on_action(inst, "qa_set_mock", 2);
     snap("qa_save_a_stage");
 
+    ext->on_action(inst, "qa_set_non_playable", 1);
+    snap("qa_save_a_non_playable");
+    ext->on_action(inst, "qa_set_mock", 2);
+
     ext->on_action(inst, "open_live_tracker", 0);
     snap("qa_save_a_tracker_overlay");
     ext->on_action(inst, "close_live_tracker", 0);

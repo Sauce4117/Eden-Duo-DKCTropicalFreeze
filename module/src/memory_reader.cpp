@@ -22,6 +22,21 @@ void MemoryReader::set_mock_profile(MockProfile profile) {
     }
 }
 
+void MemoryReader::set_mock_non_playable_node(bool non_playable) {
+    if (mock_profile_ == MockProfile::None)
+        return;
+    if (!mock_initialized_) {
+        init_mock_state(mock_profile_);
+        mock_initialized_ = true;
+    }
+    if (non_playable) {
+        mock_state_.on_world_map = true;
+        mock_state_.active_stage_idx = -1;
+    } else {
+        mock_initialized_ = false;
+    }
+}
+
 bool MemoryReader::load_save_file(const char* path) {
     if (!path || !*path)
         return false;
@@ -314,6 +329,7 @@ enum class GameModeKind : uint8_t {
 struct BuildOffsets {
     const char* name;
     uint64_t graphical_transition_ptr;
+    uint64_t audio_listener_pos_off;
     uint64_t player_transform_ptr;
     uint64_t gm_vtable_min;
     uint64_t gm_vtable_max;
@@ -328,6 +344,7 @@ struct BuildOffsets {
 static constexpr BuildOffsets kBuildUpdate131072{
     "v131072",
     RudeEngineOffsets::kGraphicalTransitionPtrMainOffset,
+    RudeEngineOffsets::kAudioListenerPosMainOffset,
     RudeEngineOffsets::kPlayerTransformPtrMainOffset,
     RudeEngineOffsets::kGameModeVtableMin,
     RudeEngineOffsets::kGameModeVtableMax,
@@ -342,6 +359,7 @@ static constexpr BuildOffsets kBuildUpdate131072{
 static constexpr BuildOffsets kBuildBaseV0{
     "v0",
     0x5E52F08ULL,
+    RudeEngineOffsets::kAudioListenerPosMainOffsetV0,
     0x5E3F9A0ULL,
     0x019746C0ULL,
     0x01974D00ULL,
@@ -447,6 +465,64 @@ uint16_t popcount_u32(uint32_t x) {
     return c;
 }
 
+bool is_orthonormal_listener_frame(const float f[12]) {
+    for (int i = 0; i < 12; ++i) {
+        if (!std::isfinite(f[i]))
+            return false;
+    }
+    if (std::abs(f[0]) > 50000.0f || std::abs(f[1]) > 50000.0f || std::abs(f[2]) > 50000.0f)
+        return false;
+    auto norm2 = [](const float* v) { return v[0] * v[0] + v[1] * v[1] + v[2] * v[2]; };
+    auto dot = [](const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    const float* u = f + 3;
+    const float* fwd = f + 6;
+    const float* r = f + 9;
+    return std::abs(norm2(u) - 1.0f) < 0.05f &&
+           std::abs(norm2(fwd) - 1.0f) < 0.05f &&
+           std::abs(norm2(r) - 1.0f) < 0.05f &&
+           std::abs(dot(u, fwd)) < 0.05f &&
+           std::abs(dot(u, r)) < 0.05f &&
+           std::abs(dot(fwd, r)) < 0.05f;
+}
+
+bool read_audio_listener_xy(const EdenDsmodHostApi& host, uint64_t expected_off,
+                            uint64_t& cached_off, float& out_x, float& out_y) {
+    // Fast path: verify cached offset
+    if (cached_off != 0) {
+        float frame[12]{};
+        if (dsmod_sdk::ReadGuest<dsmod_sdk::MissingIsMapped::AssumeMapped>(
+                host, host.main_base + cached_off, frame, sizeof(frame)) &&
+            is_orthonormal_listener_frame(frame)) {
+            out_x = frame[0];
+            out_y = frame[1];
+            return true;
+        }
+        cached_off = 0;
+    }
+
+    // One-time self-calibration: scan +-0x80 bytes around expected_off for the 3 orthonormal basis vectors
+    constexpr uint64_t kRadius = 0x80ULL;
+    const uint64_t scan_base = (expected_off > kRadius) ? (expected_off - kRadius) : 0ULL;
+    constexpr size_t kBufBytes = static_cast<size_t>(kRadius * 2ULL) + 48u;
+    uint8_t buf[kBufBytes]{};
+    if (!dsmod_sdk::ReadGuest<dsmod_sdk::MissingIsMapped::AssumeMapped>(
+            host, host.main_base + scan_base, buf, sizeof(buf))) {
+        return false;
+    }
+
+    for (size_t off = 0; off + 48u <= sizeof(buf); off += 4u) {
+        float frame[12]{};
+        std::memcpy(frame, buf + off, sizeof(frame));
+        if (is_orthonormal_listener_frame(frame)) {
+            cached_off = scan_base + static_cast<uint64_t>(off);
+            out_x = frame[0];
+            out_y = frame[1];
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState& out_state) {
@@ -531,6 +607,7 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
         in_bonus_room_ = false;
         live_bonus_cleared_ = 0;
         stage_entry_puzzle_mask_ = 0;
+        last_selected_world_ = 1;
         return false;
     }
 
@@ -597,9 +674,11 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
     if (stage_idx >= 0 && stage_idx < static_cast<int>(kStageCount)) {
         out_state.active_stage_idx = stage_idx;
         out_state.selected_world = kStages[stage_idx].world;
+        last_selected_world_ = out_state.selected_world;
     } else {
+        // Non-playable map node (e.g. Funky's Fly 'n' Buy 1_S..5_S, 6-SHOP, or overhead island view)
         out_state.active_stage_idx = -1;
-        out_state.selected_world = 1;
+        out_state.selected_world = last_selected_world_;
     }
 
     // P1/P2 Kong & Funky Mode
@@ -641,11 +720,13 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
                 int32_t completion_state = 0;
                 uint32_t normal_kong = 0;
                 uint32_t hard_kong = 0;
+                uint16_t flags = 0;
                 std::memcpy(&puz_count, rec_buf + RudeEngineOffsets::kAreaStatePuzzleCountOffset, sizeof(puz_count));
                 std::memcpy(&best_time_sec, rec_buf + RudeEngineOffsets::kAreaStateBestTimeOffset, sizeof(best_time_sec));
                 std::memcpy(&completion_state, rec_buf + RudeEngineOffsets::kAreaStateCompletionStateOffset, sizeof(completion_state));
                 std::memcpy(&normal_kong, rec_buf + RudeEngineOffsets::kAreaStateNormalKongOffset, sizeof(normal_kong));
                 std::memcpy(&hard_kong, rec_buf + RudeEngineOffsets::kAreaStateHardKongOffset, sizeof(hard_kong));
+                std::memcpy(&flags, rec_buf + RudeEngineOffsets::kAreaStateFlagsOffset, sizeof(flags));
                 const uint8_t hard_comp = rec_buf[RudeEngineOffsets::kAreaStateHardKongCompOffset];
 
                 const uint8_t clamped_puz = static_cast<uint8_t>(
@@ -672,10 +753,17 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
                 const bool is_cleared = (completion_state >= 3);
                 const bool is_hard_cleared = (completion_state >= 3 && hard_comp != 0);
 
+                // CAreaState + 0xD0 bit 1 (0x0002) = Normal KONG medal (all 4 letters banked on stage clear),
+                // bit 2 (0x0004) = Hard KONG medal (verified from CMenuIOWin::GetIslandSummaryEntry).
+                const uint8_t banked_normal_kong =
+                    ((flags & 0x0002u) != 0u) ? 0x0Fu : static_cast<uint8_t>(normal_kong & 0x0Fu);
+                const uint8_t banked_hard_kong =
+                    ((flags & 0x0004u) != 0u) ? 0x0Fu : static_cast<uint8_t>(hard_kong & 0x0Fu);
+
                 auto& nr = slot.normal_stages[st_idx];
                 nr.unlocked = is_unlocked;
                 nr.cleared = is_cleared;
-                nr.kong_mask = static_cast<uint8_t>(normal_kong & 0x0Fu);
+                nr.kong_mask = banked_normal_kong;
                 nr.puzzle_mask = puz_mask;
                 nr.medal = medal;
                 nr.best_time_cs = best_cs;
@@ -683,23 +771,40 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
                 auto& hr = slot.hard_stages[st_idx];
                 hr.unlocked = slot.hard_mode_unlocked && is_unlocked;
                 hr.cleared = is_hard_cleared;
-                hr.kong_mask = static_cast<uint8_t>(hard_kong & 0x0Fu);
+                hr.kong_mask = banked_hard_kong;
                 hr.puzzle_mask = puz_mask;
                 hr.medal = medal;
                 hr.best_time_cs = best_cs;
             }
 
             // Derive secret_exit_found for each branching stage by checking whether its
-            // target secret stage (1-A, 1-B, ..., 6-B) is unlocked/cleared in CAreaStateVec.
+            // target secret stage(s) (e.g. "1-A" or "3-A, 3-B") are unlocked/cleared in CAreaStateVec.
             for (size_t i = 0; i < kStageCount; ++i) {
                 const auto& meta = kStages[i];
                 if (meta.has_secret_exit && meta.secret_unlocks && meta.secret_unlocks[0] != '\0') {
-                    const int target_idx = find_stage_index(meta.secret_unlocks);
-                    if (target_idx >= 0 && target_idx < static_cast<int>(kStageCount)) {
-                        const bool found = slot.normal_stages[target_idx].unlocked ||
-                                           slot.normal_stages[target_idx].cleared;
-                        slot.normal_stages[i].secret_exit_found = found;
-                        slot.hard_stages[i].secret_exit_found = found;
+                    bool found = false;
+                    const char* p = meta.secret_unlocks;
+                    while (*p) {
+                        while (*p == ' ' || *p == ',')
+                            ++p;
+                        if (!*p)
+                            break;
+                        char tok[16]{};
+                        size_t tlen = 0;
+                        while (*p && *p != ',' && *p != ' ' && tlen + 1 < sizeof(tok)) {
+                            tok[tlen++] = *p++;
+                        }
+                        const int target_idx = find_stage_index(tok);
+                        if (target_idx >= 0 && target_idx < static_cast<int>(kStageCount)) {
+                            if (slot.normal_stages[target_idx].unlocked ||
+                                slot.normal_stages[target_idx].cleared) {
+                                found = true;
+                            }
+                        }
+                    }
+                    if (found) {
+                        slot.normal_stages[i].secret_exit_found = true;
+                        slot.hard_stages[i].secret_exit_found = true;
                     }
                 }
             }
@@ -843,37 +948,44 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
         out_state.live_puzzle_mask = live_new_mask;
     }
 
-    // 7. Read live DK world X/Y when in-stage (verified [main+0x5E079A0] v131072 / [main+0x5E3F9A0] v0)
+    // 7. Read live DK world X/Y when in-stage:
+    //    Primary: static .bss CAudioManager::mListenerPosition (zero heap pointers, updated every frame by CCameraManager::UpdateAudioListener)
+    //    Fallback: legacy CMemoryPooled slab [main + player_transform_ptr] -> +0xFCC / +0xFDC
     if (!out_state.on_world_map) {
-        uint64_t xform_ptr = 0;
-        if (read_pod(*host, host->main_base + active_bo->player_transform_ptr, xform_ptr) &&
-            is_valid_guest_ptr(xform_ptr)) {
-            float dk_x = 0.0f;
-            float dk_y = 0.0f;
-            const bool got_x = read_pod(*host, xform_ptr + RudeEngineOffsets::kDkWorldXOffset, dk_x);
-            const bool got_y = read_pod(*host, xform_ptr + RudeEngineOffsets::kDkWorldYOffset, dk_y);
-            if (got_x && std::isfinite(dk_x)) {
-                const int st_idx = out_state.active_stage_idx;
-                const bool vert = (st_idx >= 0 && st_idx < static_cast<int>(kStageCount))
-                                      ? kStageCoords[st_idx].vertical_axis
-                                      : false;
-                out_state.dk_world_coord = (vert && got_y && std::isfinite(dk_y)) ? dk_y : dk_x;
-                out_state.has_live_dk_coord = true;
+        float dk_x = 0.0f;
+        float dk_y = 0.0f;
+        bool got_xy = read_audio_listener_xy(*host, active_bo->audio_listener_pos_off,
+                                             cached_listener_pos_off_, dk_x, dk_y);
+        if (!got_xy) {
+            uint64_t xform_ptr = 0;
+            if (read_pod(*host, host->main_base + active_bo->player_transform_ptr, xform_ptr) &&
+                is_valid_guest_ptr(xform_ptr)) {
+                const bool gx = read_pod(*host, xform_ptr + RudeEngineOffsets::kDkWorldXOffset, dk_x);
+                const bool gy = read_pod(*host, xform_ptr + RudeEngineOffsets::kDkWorldYOffset, dk_y);
+                got_xy = gx && std::isfinite(dk_x) && (!gy || std::isfinite(dk_y));
+            }
+        }
+        if (got_xy && std::isfinite(dk_x)) {
+            const int st_idx = out_state.active_stage_idx;
+            const bool vert = (st_idx >= 0 && st_idx < static_cast<int>(kStageCount))
+                                  ? kStageCoords[st_idx].vertical_axis
+                                  : false;
+            out_state.dk_world_coord = (vert && std::isfinite(dk_y)) ? dk_y : dk_x;
+            out_state.has_live_dk_coord = true;
 
-                // Track Bonus Room entry/exit (dk_world_coord jumps outside [0, 1] while in bonus sub-room)
-                if (st_idx >= 0 && st_idx < static_cast<int>(kStageCount)) {
-                    const auto& sc = kStageCoords[st_idx];
-                    const float span = sc.goal_coord - sc.start_coord;
-                    if (std::abs(span) > 1.0f) {
-                        const float raw_t = (out_state.dk_world_coord - sc.start_coord) / span;
-                        const bool now_in_bonus = (raw_t < -0.15f || raw_t > 1.15f);
-                        if (in_bonus_room_ && !now_in_bonus && live_bonus_cleared_ < kStages[st_idx].bonus_rooms) {
-                            ++live_bonus_cleared_;
-                        }
-                        in_bonus_room_ = now_in_bonus;
+            // Track Bonus Room entry/exit (dk_world_coord jumps outside [0, 1] while in bonus sub-room)
+            if (st_idx >= 0 && st_idx < static_cast<int>(kStageCount)) {
+                const auto& sc = kStageCoords[st_idx];
+                const float span = sc.goal_coord - sc.start_coord;
+                if (std::abs(span) > 1.0f) {
+                    const float raw_t = (out_state.dk_world_coord - sc.start_coord) / span;
+                    const bool now_in_bonus = (raw_t < -0.15f || raw_t > 1.15f);
+                    if (in_bonus_room_ && !now_in_bonus && live_bonus_cleared_ < kStages[st_idx].bonus_rooms) {
+                        ++live_bonus_cleared_;
                     }
-                    out_state.live_bonus_cleared = live_bonus_cleared_;
+                    in_bonus_room_ = now_in_bonus;
                 }
+                out_state.live_bonus_cleared = live_bonus_cleared_;
             }
         }
     }

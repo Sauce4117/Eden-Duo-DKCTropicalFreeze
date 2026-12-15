@@ -88,7 +88,13 @@ struct RudeEngineOffsets {
     static constexpr uint64_t kAreaStateFlagsOffset             = 0xD0ULL;
     static constexpr uint64_t kAreaStateHardKongCompOffset      = 0xD2ULL;
 
-    // DK world X/Y (camera scene node transform in CMemoryPooled slab)
+    // Static .bss CAudioManager::mListenerPosition (updated every frame by CCameraManager::UpdateAudioListener)
+    // Layout: CVector3f pos (+0x00), CVector3f up (+0x0C), CVector3f forward (+0x18), CVector3f right (+0x24)
+    // Zero heap pointers or slab drift; v0 = 0x5E48418, v131072 ≈ 0x5E10418 (self-verified via unit basis vectors)
+    static constexpr uint64_t kAudioListenerPosMainOffset       = 0x5E10418ULL;
+    static constexpr uint64_t kAudioListenerPosMainOffsetV0     = 0x5E48418ULL;
+
+    // Legacy fallback: DK world X/Y (camera scene node transform in CMemoryPooled slab)
     static constexpr uint64_t kPlayerTransformPtrMainOffset     = 0x5E079A0ULL;
     static constexpr uint64_t kDkWorldXOffset                   = 0xFCCULL;
     static constexpr uint64_t kDkWorldYOffset                   = 0xFDCULL;
@@ -97,6 +103,7 @@ struct RudeEngineOffsets {
 class MemoryReader {
 public:
     void set_mock_profile(MockProfile profile);
+    void set_mock_non_playable_node(bool non_playable);
     MockProfile mock_profile() const { return mock_profile_; }
     bool load_save_file(const char* path);
 
@@ -115,6 +122,7 @@ private:
 
     // Cached from the most recent valid poll_live_memory() call for cheat writes & live puzzle delta
     uint64_t cached_player_state_ptr_ = 0;
+    uint64_t cached_listener_pos_off_ = 0;
     bool cached_buddy_present_ = false;
     bool cached_is_funky_mode_ = false;
     int tracked_stage_idx_ = -1;
@@ -122,6 +130,7 @@ private:
     bool in_bonus_room_ = false;
     uint8_t live_bonus_cleared_ = 0;
     uint16_t stage_entry_puzzle_mask_ = 0;
+    uint8_t last_selected_world_ = 1;
     int last_diag_code_ = -1;
 
     void init_mock_state(MockProfile profile);

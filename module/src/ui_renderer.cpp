@@ -818,9 +818,7 @@ bool is_hard_layer(const DktfLiveState& state, const DktfUiState& ui) {
     return ui.settings.view_layer == SaveModeLayer::HardMode || state.slot.hard_mode_active;
 }
 
-void draw_title_screen(Canvas& c) {
-    draw_volcanic_background(c);
-
+void draw_title_card(Canvas& c, const char* pill_text) {
     // Center atmospheric Tiki Timber & DK Gold title card
     draw_driftwood_card(c, 120, 140, 1000, 780, false);
     draw_barrel_hoop_divider(c, 160, 210, 920);
@@ -839,10 +837,15 @@ void draw_title_screen(Canvas& c) {
 
     draw_barrel_hoop_divider(c, 220, 748, 800);
 
-    // Version & Waiting-for-save pill
+    // Status pill
     fill_round_rect(c, 210, 782, 820, 64, 14, theme::TeakPanel);
     stroke_round_rect(c, 210, 782, 820, 64, 14, 2, theme::BronzeBorder);
-    draw_text_centered(c, 620, 804, "v0.2.0  -  WAITING FOR ACTIVE SAVE SLOT...", 3, theme::TextMuted);
+    draw_text_centered(c, 620, 804, pill_text, 3, theme::TextMuted);
+}
+
+void draw_title_screen(Canvas& c) {
+    draw_volcanic_background(c);
+    draw_title_card(c, "v0.2.0  -  WAITING FOR ACTIVE SAVE SLOT...");
 }
 
 void draw_header(Canvas& c, const DktfLiveState& state) {
@@ -973,10 +976,13 @@ void draw_exit_and_bonus_cards(Canvas& c, int y, int h, const StageMeta& meta, c
 }
 
 void draw_stage_tab(Canvas& c, const DktfLiveState& state, const DktfUiState& ui) {
+    if (state.active_stage_idx < 0 || state.active_stage_idx >= static_cast<int>(kStageCount)) {
+        draw_title_card(c, "Choose a level to show it's collectables");
+        return;
+    }
+
     const bool hard_data = is_hard_layer(state, ui);
-    const int st_idx = (state.active_stage_idx >= 0 && state.active_stage_idx < static_cast<int>(kStageCount))
-                           ? state.active_stage_idx
-                           : 0;
+    const int st_idx = state.active_stage_idx;
     const StageMeta& meta = kStages[st_idx];
     const StageSaveRecord& rec = hard_data ? state.slot.hard_stages[st_idx] : state.slot.normal_stages[st_idx];
 
@@ -1110,23 +1116,9 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
     const float dk_t = std::clamp(raw_t, 0.0f, 1.0f);
     const int dk_pct = static_cast<int>(std::lround(dk_t * 100.0f));
 
-    // Header Row (y=80..152, 1-line title + tracking mode)
+    // Header Row (y=80..152, 1-line title + +/- 5% position note in top-row level name style)
     draw_text(c, 44, 104, "LIVE PROGRESS TRACKER", 3, theme::BananaAmber);
-
-    const char* track_lbl = "TRACKING X-AXIS";
-    Rgba track_col = theme::CanopyEmerald;
-    if (!has_live_coord) {
-        track_lbl = "TRACKING STATIC";
-        track_col = theme::TextMuted;
-    } else if (in_bonus) {
-        track_lbl = "TRACKING BONUS ROOM";
-        track_col = theme::CanopyEmerald;
-    } else if (coords.vertical_axis) {
-        track_lbl = "TRACKING Y-AXIS";
-        track_col = theme::BananaAmber;
-    }
-    fill_round_rect(c, 448, 94, 376, 42, 10, theme::TeakPanel);
-    draw_text_centered(c, 636, 104, track_lbl, 3, track_col);
+    draw_text(c, 452, 104, "note: position percentages are +/- 5%", 3, theme::TextPrimary);
 
     // Square bronze/terracotta X close button (x=1144, y=90, 56x56)
     fill_round_rect(c, 1144, 90, 56, 56, 10, Rgba{0x7A, 0x2A, 0x22, 255});
@@ -1761,7 +1753,8 @@ void render_full_screen(Canvas& canvas, const DktfLiveState& state, const DktfUi
     switch (ui.active_tab) {
     case UiTab::Stage:
         draw_stage_tab(canvas, state, ui);
-        if (ui.show_live_tracker_overlay) {
+        if (ui.show_live_tracker_overlay &&
+            state.active_stage_idx >= 0 && state.active_stage_idx < static_cast<int>(kStageCount)) {
             draw_live_tracker_overlay(canvas, state, ui);
         }
         break;
