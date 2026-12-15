@@ -218,21 +218,28 @@ def extract_stage_coords(pak_name: str, room: bytes, puz_uids: list[bytes]) -> d
                     kong_pts[idx] = c
                     break
 
-    # Extract Puzzle Piece coordinates paired with their original BE UUID
-    puz_entries: list[tuple[bytes, tuple[float, float, float] | None]] = []
+    # Extract Puzzle Piece coordinates paired with their original BE UUID and bonus-room flag
+    puz_entries: list[tuple[bytes, tuple[float, float, float] | None, bool]] = []
     for pu in puz_uids:
         cpos = room.find(b"COMP" + pu)
         pt = None
+        ent_name = ""
         if cpos >= 0:
             mpos = room.rfind(ENTITY_MAGIC, max(0, cpos - 350), cpos)
             if mpos >= 0:
                 pt = entity_pos_from_magic(room, mpos)
-        if pt is None or abs(pt[0] - start_xyz[0]) < 10.0:
+                nlen = struct.unpack_from(">I", room, mpos + 20)[0]
+                if 0 < nlen < 120:
+                    ent_name = room[mpos + 24 : mpos + 24 + nlen - 1].decode("ascii", errors="ignore")
+        is_bonus_puz = ("Bonus" in ent_name) or (
+            pt is not None and -130.0 <= pt[0] <= -70.0 and -220.0 <= pt[1] <= -90.0
+        )
+        if not is_bonus_puz and (pt is None or abs(pt[0] - start_xyz[0]) < 1.0):
             rpos = room.find(pu)
             pt2 = find_entity_xyz_by_anchor(room, rpos) if rpos >= 0 else None
             if pt2 is not None and abs(pt2[0] - start_xyz[0]) >= 10.0:
                 pt = pt2
-        puz_entries.append((pu, pt))
+        puz_entries.append((pu, pt, is_bonus_puz))
 
     # Extract Bonus Room entrance coordinates (BREnterExit - Enter / Bonus Room Barrel)
     bonus_pts: list[tuple[float, float, float]] = []
@@ -245,7 +252,15 @@ def extract_stage_coords(pak_name: str, room: bytes, puz_uids: list[bytes]) -> d
                     if pt is not None:
                         bonus_pts.append(pt)
 
-    # Extract secondary SlotMachineOnly (Secret Exit Goal) if present in main ROOM
+    # Extract in-level Secret Exit portal (Portal_FX) and secondary SlotMachineOnly
+    portal_pts: list[tuple[float, float, float]] = []
+    for m in re.finditer(rb"Portal_FX", room):
+        mpos = room.rfind(ENTITY_MAGIC, max(0, m.start() - 80), m.start())
+        if mpos >= 0:
+            pt = entity_pos_from_magic(room, mpos)
+            if pt is not None:
+                portal_pts.append(pt)
+
     slot_pts: list[tuple[float, float, float]] = []
     for m in re.finditer(rb"SlotMachineOnly", room):
         mpos = room.rfind(ENTITY_MAGIC, max(0, m.start() - 120), m.start())
@@ -258,7 +273,7 @@ def extract_stage_coords(pak_name: str, room: bytes, puz_uids: list[bytes]) -> d
     dy = goal_xyz[1] - start_xyz[1]
     use_y_axis = abs(dx) < 50.0 and abs(dy) >= 50.0
 
-    def norm_coord(pt: tuple[float, float, float] | None, fallback_t: float) -> float:
+    def norm_coord(pt: tuple[float, float, float] | None, fallback_t: float, allow_behind_spawn: bool = False) -> float:
         if pt is None or is_boss:
             return fallback_t
         if use_y_axis:
@@ -267,7 +282,11 @@ def extract_stage_coords(pak_name: str, room: bytes, puz_uids: list[bytes]) -> d
             t = (pt[0] - start_xyz[0]) / dx
         else:
             return fallback_t
-        if t < 0.01 or t > 1.15:
+        # Real behind-spawn pieces (strictly negative -0.10 <= t < 0.0, e.g. 1-2 Piece #1 at -1.9%)
+        # Exclude exact t == 0.0 (slaved minecart/rocket pickups with local X=0.0)
+        if allow_behind_spawn and (-0.10 <= t < -1e-4):
+            return 0.02
+        if t < 0.01 or t > 1.55:
             return fallback_t
         return max(0.02, min(0.98, t))
 
@@ -282,23 +301,40 @@ def extract_stage_coords(pak_name: str, room: bytes, puz_uids: list[bytes]) -> d
                 bonus_t_raw.append(t)
     bonus_t_raw.sort()
 
-    # Secondary SlotMachineOnly distinct from primary goal -> secret_exit_t
+    # Secret Exit portal coordinate: prefer in-level Portal_FX (0.05..0.98), else secondary SlotMachineOnly
     secret_t = 0.0
     goal_axis = goal_xyz[1] if use_y_axis else goal_xyz[0]
-    for pt in slot_pts:
+    for pt in portal_pts:
         ax = pt[1] if use_y_axis else pt[0]
-        if abs(ax - goal_axis) > 10.0:
-            cand = norm_coord(pt, -1.0)
-            if 0.05 <= cand <= 0.97:
+        if abs(dx) >= 50.0 or use_y_axis:
+            cand = ((ax - (start_xyz[1] if use_y_axis else start_xyz[0])) / (dy if use_y_axis else dx))
+            if 0.05 <= cand <= 0.98:
                 secret_t = cand
                 break
+    if secret_t <= 0.01:
+        for pt in slot_pts:
+            ax = pt[1] if use_y_axis else pt[0]
+            if abs(ax - goal_axis) > 10.0:
+                cand = norm_coord(pt, -1.0)
+                if 0.05 <= cand <= 0.97:
+                    secret_t = cand
+                    break
 
-    # Pair each puzzle piece's normalized t with its UUID, then sort by t so #1..#N are spatially ordered!
+    # Pair each puzzle piece's normalized t with its UUID, linking Bonus Room pieces to bonus_t_raw!
     n_puz = len(puz_entries)
     paired_puz: list[tuple[float, bytes]] = []
-    for i, (pu, pt) in enumerate(puz_entries):
+    bonus_puz_idx = 0
+    for i, (pu, pt, is_bonus_puz) in enumerate(puz_entries):
         fallback_t = (i + 1) / float(n_puz + 1) if n_puz > 0 else 0.0
-        paired_puz.append((norm_coord(pt, fallback_t), pu))
+        if is_bonus_puz:
+            if bonus_puz_idx < len(bonus_t_raw):
+                t_val = bonus_t_raw[bonus_puz_idx]
+            else:
+                t_val = fallback_t
+            bonus_puz_idx += 1
+        else:
+            t_val = norm_coord(pt, fallback_t, allow_behind_spawn=True)
+        paired_puz.append((t_val, pu))
     paired_puz.sort(key=lambda item: item[0])
 
     return {
@@ -431,7 +467,8 @@ def main() -> int:
         "",
         f"inline constexpr std::array<StageTrackCoords, {len(STAGE_ORDER)}> kStageCoords{{{{",
     ]
-    BRANCHING_STAGES = {"1-1", "1-4", "2-4", "2-6", "3-4", "3-5", "4-3", "4-4", "5-3", "5-5", "6-6", "6-8"}
+    # Verified DKTF secret-exit stages (1-2, 1-3, 2-4, 3-5, 4-1, 4-A, 5-3, 5-4, 6-7)
+    BRANCHING_STAGES = {"1-2", "1-3", "2-4", "3-5", "4-1", "4-A", "5-3", "5-4", "6-7"}
     for code in STAGE_ORDER:
         info = by_code[code]
         kt = ", ".join(f"{t:.4f}f" for t in info["kong_t"])
@@ -445,7 +482,7 @@ def main() -> int:
         while len(bt_list) < 3:
             bt_list.append(0.0)
         bt = ", ".join(f"{t:.4f}f" for t in bt_list[:3])
-        sec_t = info.get("secret_t", 0.0)
+        sec_t = info.get("secret_t", 0.0) if code in BRANCHING_STAGES else 0.0
         if code in BRANCHING_STAGES and sec_t <= 0.01:
             sec_t = 0.82
         vert = "true" if info["vertical"] else "false"

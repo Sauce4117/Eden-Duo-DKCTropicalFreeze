@@ -615,7 +615,7 @@
     "libraries": {
       "android-arm64-v8a": {
         "path": "modules/android-arm64-v8a/0100C1F0051B6000.so",
-        "sha256": "bdd3bf95bd9f9a0fa572e0266eaca2793479c87f8587db44e85ef0c61eec8298"
+        "sha256": "bff54737e245e247a31d8442950c35955908927c9b3a5a09a3bf1861221e6014"
       }
     }
   }

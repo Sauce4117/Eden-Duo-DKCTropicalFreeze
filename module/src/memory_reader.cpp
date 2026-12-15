@@ -109,7 +109,7 @@ bool MemoryReader::load_save_file(const char* path) {
         const uint16_t full_puz = meta.puzzle_pieces > 0
                                       ? static_cast<uint16_t>((1u << meta.puzzle_pieces) - 1u)
                                       : 0;
-        const uint8_t full_kong = (meta.is_boss || meta.is_k_stage) ? 0x00 : 0x0F;
+        const uint8_t full_kong = meta.has_kong_letters ? 0x0F : 0x00;
 
         auto fill_rec = [&](StageSaveRecord& r) {
             r.unlocked = true;
@@ -256,7 +256,7 @@ void MemoryReader::init_mock_state(MockProfile profile) {
             uint16_t full_puz = meta.puzzle_pieces > 0
                                     ? static_cast<uint16_t>((1u << meta.puzzle_pieces) - 1u)
                                     : 0;
-            uint8_t full_kong = (meta.is_boss || meta.is_k_stage) ? 0x00 : 0x0F;
+            uint8_t full_kong = meta.has_kong_letters ? 0x0F : 0x00;
 
             auto& nr = slot.normal_stages[i];
             nr.unlocked = true;
@@ -755,10 +755,12 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
 
                 // CAreaState + 0xD0 bit 1 (0x0002) = Normal KONG medal (all 4 letters banked on stage clear),
                 // bit 2 (0x0004) = Hard KONG medal (verified from CMenuIOWin::GetIslandSummaryEntry).
-                const uint8_t banked_normal_kong =
-                    ((flags & 0x0002u) != 0u) ? 0x0Fu : static_cast<uint8_t>(normal_kong & 0x0Fu);
-                const uint8_t banked_hard_kong =
-                    ((flags & 0x0004u) != 0u) ? 0x0Fu : static_cast<uint8_t>(hard_kong & 0x0Fu);
+                const uint8_t banked_normal_kong = !meta.has_kong_letters
+                    ? 0x00u
+                    : (((flags & 0x0002u) != 0u) ? 0x0Fu : static_cast<uint8_t>(normal_kong & 0x0Fu));
+                const uint8_t banked_hard_kong = !meta.has_kong_letters
+                    ? 0x00u
+                    : (((flags & 0x0004u) != 0u) ? 0x0Fu : static_cast<uint8_t>(hard_kong & 0x0Fu));
 
                 auto& nr = slot.normal_stages[st_idx];
                 nr.unlocked = is_unlocked;

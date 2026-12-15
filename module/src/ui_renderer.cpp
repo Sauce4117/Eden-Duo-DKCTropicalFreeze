@@ -83,8 +83,33 @@ void fill_round_rect(Canvas& c, int x, int y, int w, int h, int radius, Rgba fil
     const int y0 = std::max(0, y - 1);
     const int x1 = std::min(c.width, x + w + 1);
     const int y1 = std::min(c.height, y + h + 1);
+    const int ir = static_cast<int>(std::ceil(r)) + 1;
+    const int ix0 = std::max(x0, x + ir);
+    const int ix1 = std::min(x1, x + w - ir);
+    const int iy0 = std::max(y0, y + ir);
+    const int iy1 = std::min(y1, y + h - ir);
     for (int py = y0; py < y1; ++py) {
+        const bool mid_y = (py >= iy0 && py < iy1);
         for (int px = x0; px < x1; ++px) {
+            if (mid_y && px >= ix0 && px < ix1) {
+                const int run_end = ix1;
+                if (fill.a == 255) {
+                    const size_t row_off = static_cast<size_t>(py) * static_cast<size_t>(c.width);
+                    for (int rx = px; rx < run_end; ++rx) {
+                        const size_t idx = (row_off + static_cast<size_t>(rx)) * 4u;
+                        c.rgba[idx + 0] = fill.r;
+                        c.rgba[idx + 1] = fill.g;
+                        c.rgba[idx + 2] = fill.b;
+                        c.rgba[idx + 3] = 255;
+                    }
+                } else {
+                    for (int rx = px; rx < run_end; ++rx) {
+                        blend_pixel(c, rx, py, fill);
+                    }
+                }
+                px = run_end - 1;
+                continue;
+            }
             const float d = sd_round_rect(px + 0.5f, py + 0.5f, cx, cy, hw, hh, r);
             if (d <= 0.7f) {
                 const float cov = std::clamp(0.7f - d, 0.0f, 1.0f);
@@ -109,8 +134,18 @@ void stroke_round_rect(Canvas& c, int x, int y, int w, int h, int radius, int th
     const int y0 = std::max(0, y - 1);
     const int x1 = std::min(c.width, x + w + 1);
     const int y1 = std::min(c.height, y + h + 1);
+    const int ir = static_cast<int>(std::ceil(r)) + thickness + 2;
+    const int ix0 = std::max(x0, x + ir);
+    const int ix1 = std::min(x1, x + w - ir);
+    const int iy0 = std::max(y0, y + ir);
+    const int iy1 = std::min(y1, y + h - ir);
     for (int py = y0; py < y1; ++py) {
+        const bool mid_y = (py >= iy0 && py < iy1);
         for (int px = x0; px < x1; ++px) {
+            if (mid_y && px >= ix0 && px < ix1) {
+                px = ix1 - 1;
+                continue;
+            }
             const float d = sd_round_rect(px + 0.5f, py + 0.5f, cx, cy, hw, hh, r);
             if (d <= 0.6f && d >= -t - 0.6f) {
                 const float cov_out = std::clamp(0.6f - d, 0.0f, 1.0f);
@@ -845,7 +880,7 @@ void draw_title_card(Canvas& c, const char* pill_text) {
 
 void draw_title_screen(Canvas& c) {
     draw_volcanic_background(c);
-    draw_title_card(c, "v0.2.0  -  WAITING FOR ACTIVE SAVE SLOT...");
+    draw_title_card(c, "v0.3.0  -  WAITING FOR ACTIVE SAVE SLOT...");
 }
 
 void draw_header(Canvas& c, const DktfLiveState& state) {
@@ -962,17 +997,22 @@ void draw_exit_and_bonus_cards(Canvas& c, int y, int h, const StageMeta& meta, c
     draw_driftwood_card(c, 632, y, 580, h, false);
     draw_text(c, 656, y + 14, "BONUS ROOMS", 4, theme::BananaAmber);
     draw_barrel_hoop_divider(c, 652, y + 54, 540);
-    const int b_done = std::max<int>(rec.bonus_cleared, state.live_bonus_cleared);
-    char b_buf[32];
-    std::snprintf(b_buf, sizeof(b_buf), "%d / %u CLEARED", b_done, meta.bonus_rooms);
-    draw_text(c, 656, y + 76, b_buf, 4,
-              (meta.bonus_rooms > 0 && b_done >= meta.bonus_rooms) ? theme::CanopyEmerald : theme::TextPrimary);
-    fill_round_rect(c, 656, y + 134, 528, 38, 10, theme::RecessedStone);
-    if (meta.bonus_rooms > 0 && b_done > 0) {
-        const int fw = std::min(528, 528 * b_done / meta.bonus_rooms);
-        fill_round_rect(c, 656, y + 134, fw, 38, 10, theme::CanopyEmerald);
+    if (meta.bonus_rooms == 0) {
+        draw_text(c, 656, y + 84, "NONE IN THIS STAGE", 3, theme::TextMuted);
+    } else {
+        char b_buf[32];
+        std::snprintf(b_buf, sizeof(b_buf), "%u BONUS ROOM%s",
+                      meta.bonus_rooms, meta.bonus_rooms == 1 ? "" : "S");
+        draw_text(c, 656, y + 78, b_buf, 4, theme::TextPrimary);
+        if (state.live_bonus_cleared > 0) {
+            char live_b[32];
+            std::snprintf(live_b, sizeof(live_b), "%u / %u THIS RUN",
+                          state.live_bonus_cleared, meta.bonus_rooms);
+            draw_text(c, 656, y + 128, live_b, 3, theme::CanopyEmerald);
+        } else {
+            draw_text(c, 656, y + 128, "Not tracked after stage exit", 2, theme::TextMuted);
+        }
     }
-    stroke_round_rect(c, 656, y + 134, 528, 38, 10, 2, theme::BronzeBorder);
 }
 
 void draw_stage_tab(Canvas& c, const DktfLiveState& state, const DktfUiState& ui) {
@@ -995,17 +1035,21 @@ void draw_stage_tab(Canvas& c, const DktfLiveState& state, const DktfUiState& ui
     draw_text(c, 1192 - mode_w, 112, mode_lbl, 3, theme::TextMuted);
     draw_barrel_hoop_divider(c, 48, 156, 1144);
 
-    const float angles[4] = {-3.0f, 2.0f, -2.0f, 3.0f};
-    const char letters[4] = {'K', 'O', 'N', 'G'};
-    for (int i = 0; i < 4; ++i) {
-        const uint8_t bit = static_cast<uint8_t>(1u << i);
-        KongTileState kst = KongTileState::Uncollected;
-        if (rec.kong_mask & bit) {
-            kst = KongTileState::BankedNormalGold;
-        } else if (state.live_kong_mask & bit) {
-            kst = KongTileState::LiveRunEmerald;
+    if (!meta.has_kong_letters) {
+        draw_text_centered(c, 620, 248, "NO K-O-N-G LETTERS IN THIS STAGE", 3, theme::TextMuted);
+    } else {
+        const float angles[4] = {-3.0f, 2.0f, -2.0f, 3.0f};
+        const char letters[4] = {'K', 'O', 'N', 'G'};
+        for (int i = 0; i < 4; ++i) {
+            const uint8_t bit = static_cast<uint8_t>(1u << i);
+            KongTileState kst = KongTileState::Uncollected;
+            if (rec.kong_mask & bit) {
+                kst = KongTileState::BankedNormalGold;
+            } else if (state.live_kong_mask & bit) {
+                kst = KongTileState::LiveRunEmerald;
+            }
+            draw_kong_tile(c, 236 + i * 256, 260, 144, letters[i], angles[i], kst);
         }
-        draw_kong_tile(c, 236 + i * 256, 260, 144, letters[i], angles[i], kst);
     }
 
     // 2. Puzzle Pieces Card (y=380..622, h=242)
@@ -1167,9 +1211,11 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
     int kong_pin_x[4]{};
     int kong_pin_n = 0;
     const char letters[4] = {'K', 'O', 'N', 'G'};
-    if (meta.is_boss || meta.is_k_stage) {
+    if (!meta.has_kong_letters) {
         draw_text_centered(c, 620, 266,
-                           meta.is_boss ? "BOSS STAGE - NO K-O-N-G LETTERS" : "SECRET K-STAGE - NO K-O-N-G LETTERS",
+                           meta.is_boss ? "BOSS STAGE - NO K-O-N-G LETTERS"
+                                        : (meta.is_k_stage ? "SECRET K-STAGE - NO K-O-N-G LETTERS"
+                                                           : "NO K-O-N-G LETTERS IN THIS STAGE"),
                            3, theme::TextMuted);
     } else {
         int tile_x[4]{};
@@ -1392,7 +1438,7 @@ void draw_world_map_tab(Canvas& c, const DktfLiveState& state, const DktfUiState
     for (size_t i = 0; i < kStageCount; ++i) {
         const auto& meta = kStages[i];
         const auto& rec = stages[i];
-        if (!meta.is_boss && !meta.is_k_stage) {
+        if (meta.has_kong_letters) {
             max_kong += 4;
             for (int k = 0; k < 4; ++k) {
                 if (rec.kong_mask & (1u << k))
@@ -1565,8 +1611,8 @@ void draw_world_map_tab(Canvas& c, const DktfLiveState& state, const DktfUiState
         // ---- Line 2 (Bottom): Self-explanatory collectibles & timer ----
         const int cy2 = ry + 112;
 
-        // Col 1: K-O-N-G pips (or TEMPLE / BOSS badge)
-        if (!st.is_boss && !st.is_k_stage) {
+        // Col 1: K-O-N-G pips (or aligned "- - - -" blank spacing when stage has no K-O-N-G letters)
+        if (st.has_kong_letters) {
             const float ma[4] = {-3.0f, 2.0f, -2.0f, 3.0f};
             const char ml[4] = {'K', 'O', 'N', 'G'};
             for (int k = 0; k < 4; ++k) {
@@ -1575,9 +1621,9 @@ void draw_world_map_tab(Canvas& c, const DktfLiveState& state, const DktfUiState
                                has_k ? KongTileState::BankedNormalGold : KongTileState::Uncollected);
             }
         } else {
-            fill_round_rect(c, 356, ry + 92, 172, 40, 8, theme::DriftwoodPanel);
-            stroke_round_rect(c, 356, ry + 92, 172, 40, 8, 2, theme::BronzeBorder);
-            draw_text_centered(c, 442, ry + 102, st.is_boss ? "BOSS" : "TEMPLE", 3, theme::TextMuted);
+            for (int k = 0; k < 4; ++k) {
+                draw_text_centered(c, 376 + k * 44, cy2 - 10, "-", 3, theme::TextDim, false);
+            }
         }
 
         // Col 2: Prominent procedural puzzle piece icon (42px) + larger scale-4 count
@@ -1601,10 +1647,14 @@ void draw_world_map_tab(Canvas& c, const DktfLiveState& state, const DktfUiState
         draw_text(c, 606, ry + 98, pbuf, 4,
                   all_puz ? theme::BananaAmber : (st.puzzle_pieces > 0 ? theme::TextPrimary : theme::TextDim));
 
-        // Col 3: Explicit "EXIT 1-A" pill (emerald when unlocked); subtle muted dash when no secret exit
+        // Col 3: Explicit "EXIT 1-A" pill (omit "EXIT " when there are 2 exits like "6-A, 6-B")
         if (st.has_secret_exit) {
-            char sbuf[20];
-            std::snprintf(sbuf, sizeof(sbuf), "EXIT %s", st.secret_unlocks);
+            char sbuf[24];
+            const bool two_exits = (std::strchr(st.secret_unlocks, ',') != nullptr);
+            if (two_exits)
+                std::snprintf(sbuf, sizeof(sbuf), "%s", st.secret_unlocks);
+            else
+                std::snprintf(sbuf, sizeof(sbuf), "EXIT %s", st.secret_unlocks);
             fill_round_rect(c, 704, ry + 92, 168, 40, 8,
                             rec.secret_exit_found ? theme::CanopyEmeraldDark : theme::RecessedStone);
             stroke_round_rect(c, 704, ry + 92, 168, 40, 8, 2,

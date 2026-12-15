@@ -273,6 +273,18 @@
       ],
       "type": "i32"
     },
+    "audio_listener_x": {
+      "chain": [
+        "main+0x5E10418"
+      ],
+      "type": "f32"
+    },
+    "audio_listener_y": {
+      "chain": [
+        "main+0x5E1041C"
+      ],
+      "type": "f32"
+    },
     "dk_world_x": {
       "chain": [
         "main+0x5E079A0",

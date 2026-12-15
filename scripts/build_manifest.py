@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generate package/package.json, package/dualscreen/manifest.json, and <BUILD_ID>.json
-for Donkey Kong Country: Tropical Freeze (0100C1F0051B6000) v0.2.0.
+for Donkey Kong Country: Tropical Freeze (0100C1F0051B6000) v0.3.0.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ MANIFEST_PATH = DUALSCREEN_DIR / "manifest.json"
 
 TITLE_ID = "0100C1F0051B6000"
 PKG_NAME = "TropicalFreeze"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 MIN_RUNTIME = 18
 BUILD_ID_UPDATE_64 = "F48BD40D89B529C114F17C7909FE6AA400000000000000000000000000000000"
 BUILD_ID_BASE_64   = "0E7A480A50A0D3DDD935510E153D4D0C00000000000000000000000000000000"
@@ -205,6 +205,8 @@ def main() -> int:
             "live_kong_g": {"chain": ps_chain + ["+0x038"], "type": "i32"},
             "sca_meter": {"chain": ps_chain + ["+0x040"], "type": "i32"},
             "p1_selected_inventory": {"chain": ps_chain + ["+0x328"], "type": "i32"},
+            "audio_listener_x": {"chain": ["main+0x5E10418"], "type": "f32"},
+            "audio_listener_y": {"chain": ["main+0x5E1041C"], "type": "f32"},
             "dk_world_x": {"chain": ["main+0x5E079A0", "+0xFCC"], "type": "f32"},
             "dk_world_y": {"chain": ["main+0x5E079A0", "+0xFDC"], "type": "f32"},
         },

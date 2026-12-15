@@ -30,6 +30,7 @@ struct ModuleInstance {
     dktf::DktfUiState ui_state{};
     EdenDsmodHostExtensions host_ext{};
     bool has_host_ext = false;
+    const EdenDsmodHostApi* last_host = nullptr;
     uint64_t last_visual_hash = 0;
     uint64_t canvas_rev = 0;
     bool has_visual_hash = false;
@@ -170,6 +171,7 @@ void* Create(const EdenDsmodHostApi* host, const char* config_json) {
         return nullptr;
 
     auto* inst = new ModuleInstance();
+    inst->last_host = host;
     inst->reader.set_mock_profile(dktf::MockProfile::None);
 
     // Optional QA / offline save_file override in config_json: {"save_file":"..."}
@@ -204,6 +206,7 @@ void Sample(void* instance, const EdenDsmodHostApi* host) {
         return;
     auto* inst = static_cast<ModuleInstance*>(instance);
     std::lock_guard<std::mutex> lock(inst->mutex);
+    inst->last_host = host;
     const uint8_t prev_world = inst->live_state.selected_world;
     inst->reader.poll(host, inst->live_state);
     if ((inst->reader.mock_profile() != dktf::MockProfile::None ||
@@ -239,6 +242,7 @@ EdenDsmodBool OnAction(void* instance, const char* action, int64_t argument) {
     std::lock_guard<std::mutex> lock(inst->mutex);
 
     const std::string_view act(action);
+    auto handle_action = [&]() -> EdenDsmodBool {
     if (act == "noop") {
         return EDEN_DSMOD_FALSE;
     }
@@ -476,6 +480,13 @@ EdenDsmodBool OnAction(void* instance, const char* action, int64_t argument) {
         return EDEN_DSMOD_TRUE;
     }
     return EDEN_DSMOD_FALSE;
+    };
+
+    const EdenDsmodBool handled = handle_action();
+    if (handled == EDEN_DSMOD_TRUE && inst->last_host) {
+        publish_state(inst->last_host, *inst);
+    }
+    return handled;
 }
 
 EdenDsmodBool LoadImage(void* instance, const EdenDsmodHostApi* host, const char* key,
