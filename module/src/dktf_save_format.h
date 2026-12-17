@@ -123,6 +123,7 @@ struct DktfLiveState {
 
     // Player & Buddy Kong loadout
     BuddyKong buddy = BuddyKong::SoloDK;
+    uint8_t bananas = 0;              // 0..99 live in-stage banana count
     uint8_t hearts = 2;               // 0..4 (or 5 with Heart Boost)
     uint8_t max_hearts = 2;           // 2 solo, 4 with buddy
     ShopItem equipped_item = ShopItem::None;
@@ -133,7 +134,6 @@ struct DktfLiveState {
 };
 
 struct DktfSettings {
-    bool highlight_missing_puzzle_numbers = true; // default On
     bool show_ta_targets_in_stage = false;        // default Off (controls Time Attack Progress in World & Level)
     bool show_tracker_percentages = false;        // default Off (controls percentages on Live Progress Tracker)
     SaveModeLayer view_layer = SaveModeLayer::NormalMode;

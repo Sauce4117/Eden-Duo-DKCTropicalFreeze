@@ -104,11 +104,6 @@
       "action": "modal_row_5",
       "argument": 0
     },
-    "toggle_puzzle_numbers": {
-      "kind": "module",
-      "action": "toggle_puzzle_numbers",
-      "argument": 0
-    },
     "toggle_ta_targets": {
       "kind": "module",
       "action": "toggle_ta_targets",
@@ -664,7 +659,7 @@
     "libraries": {
       "android-arm64-v8a": {
         "path": "modules/android-arm64-v8a/0100C1F0051B6000.so",
-        "sha256": "ed746565f245b4eae3985e695b6c141f682ed34dee712c81e0b3ee81af172124"
+        "sha256": "dd41aecda006a37b1ce942fddf020376bbaed421332aea06641171e38c5ca7a5"
       }
     }
   }

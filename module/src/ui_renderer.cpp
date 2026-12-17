@@ -14,6 +14,8 @@ namespace {
 
 using theme::Rgba;
 
+thread_local const RomfsAssetBank* g_assets = nullptr;
+
 constexpr float kPi = 3.14159265358979323846f;
 
 inline uint8_t clamp_u8(int v) {
@@ -398,6 +400,312 @@ int draw_text_wrapped(Canvas& c, int x, int y, int max_w, int box_h, std::string
     return total_h;
 }
 
+// ---- Live RomFS Sprite Blitting & DefineFont3 Typography Helpers ----
+
+void blit_sprite_rect(Canvas& c, const SpriteRgba& s, int dx, int dy, int dw, int dh,
+                      bool greyscale = false, float alpha_mul = 1.0f) {
+    if (!s.valid() || dw <= 0 || dh <= 0)
+        return;
+    const int x0 = std::max(0, dx);
+    const int y0 = std::max(0, dy);
+    const int x1 = std::min(c.width, dx + dw);
+    const int y1 = std::min(c.height, dy + dh);
+    if (x0 >= x1 || y0 >= y1)
+        return;
+
+    const float sx_scale = static_cast<float>(s.width) / static_cast<float>(dw);
+    const float sy_scale = static_cast<float>(s.height) / static_cast<float>(dh);
+
+    for (int py = y0; py < y1; ++py) {
+        const float fy = (static_cast<float>(py - dy) + 0.5f) * sy_scale - 0.5f;
+        const int sy0 = std::clamp(static_cast<int>(std::floor(fy)), 0, s.height - 1);
+        const int sy1 = std::clamp(sy0 + 1, 0, s.height - 1);
+        const float wy = std::clamp(fy - static_cast<float>(sy0), 0.0f, 1.0f);
+        const size_t row0 = static_cast<size_t>(sy0) * static_cast<size_t>(s.width);
+        const size_t row1 = static_cast<size_t>(sy1) * static_cast<size_t>(s.width);
+
+        for (int px = x0; px < x1; ++px) {
+            const float fx = (static_cast<float>(px - dx) + 0.5f) * sx_scale - 0.5f;
+            const int sx0 = std::clamp(static_cast<int>(std::floor(fx)), 0, s.width - 1);
+            const int sx1 = std::clamp(sx0 + 1, 0, s.width - 1);
+            const float wx = std::clamp(fx - static_cast<float>(sx0), 0.0f, 1.0f);
+
+            const uint8_t* p00 = s.rgba.data() + (row0 + static_cast<size_t>(sx0)) * 4u;
+            const uint8_t* p10 = s.rgba.data() + (row0 + static_cast<size_t>(sx1)) * 4u;
+            const uint8_t* p01 = s.rgba.data() + (row1 + static_cast<size_t>(sx0)) * 4u;
+            const uint8_t* p11 = s.rgba.data() + (row1 + static_cast<size_t>(sx1)) * 4u;
+
+            const float w00 = (1.0f - wx) * (1.0f - wy);
+            const float w10 = wx * (1.0f - wy);
+            const float w01 = (1.0f - wx) * wy;
+            const float w11 = wx * wy;
+
+            const float af = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11) * alpha_mul;
+            const uint8_t a = clamp_u8(static_cast<int>(af + 0.5f));
+            if (a == 0)
+                continue;
+
+            float rf = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
+            float gf = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
+            float bf = p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11;
+            if (greyscale) {
+                const float lum = (0.299f * rf + 0.587f * gf + 0.114f * bf) * 0.58f;
+                rf = gf = bf = lum;
+            }
+            blend_pixel(c, px, py,
+                        Rgba{clamp_u8(static_cast<int>(rf + 0.5f)),
+                             clamp_u8(static_cast<int>(gf + 0.5f)),
+                             clamp_u8(static_cast<int>(bf + 0.5f)), a});
+        }
+    }
+}
+
+void blit_sprite_centered_h(Canvas& c, const SpriteRgba& s, int cx, int cy, int target_h,
+                            bool greyscale = false, float alpha_mul = 1.0f) {
+    if (!s.valid() || target_h <= 0)
+        return;
+    const int dw = std::max(1, static_cast<int>(std::lround(static_cast<double>(target_h) * s.width / s.height)));
+    blit_sprite_rect(c, s, cx - dw / 2, cy - target_h / 2, dw, target_h, greyscale, alpha_mul);
+}
+
+void blit_sprite_fit(Canvas& c, const SpriteRgba& s, int cx, int cy, int max_w, int max_h,
+                     bool greyscale = false, float alpha_mul = 1.0f) {
+    if (!s.valid() || max_w <= 0 || max_h <= 0)
+        return;
+    const double sx = static_cast<double>(max_w) / static_cast<double>(s.width);
+    const double sy = static_cast<double>(max_h) / static_cast<double>(s.height);
+    const double sc = std::min(sx, sy);
+    const int dw = std::max(1, static_cast<int>(std::lround(s.width * sc)));
+    const int dh = std::max(1, static_cast<int>(std::lround(s.height * sc)));
+    blit_sprite_rect(c, s, cx - dw / 2, cy - dh / 2, dw, dh, greyscale, alpha_mul);
+}
+
+const SpriteRgba* get_sprite(SpriteId id) {
+    return g_assets ? g_assets->sprite(id) : nullptr;
+}
+
+int fallback_scale_for_px(int px_size) {
+    if (px_size >= 40) return 5;
+    if (px_size >= 31) return 4;
+    if (px_size >= 23) return 3;
+    if (px_size >= 16) return 2;
+    return 1;
+}
+
+int measure_font_w(FontRole role, int px_size, std::string_view s) {
+    if (g_assets && g_assets->has_fonts())
+        return g_assets->measure_text_w(role, px_size, s);
+    return measure_text_w(s, fallback_scale_for_px(px_size));
+}
+
+int font_line_h(FontRole role, int px_size) {
+    if (g_assets && g_assets->has_fonts())
+        return g_assets->line_height(role, px_size);
+    return 7 * fallback_scale_for_px(px_size);
+}
+
+int fit_font_size(FontRole role, int px_size, std::string_view s, int max_w) {
+    if (max_w <= 0 || s.empty())
+        return px_size;
+    int sz = px_size;
+    while (sz > 14 && measure_font_w(role, sz, s) > max_w) {
+        sz -= 2;
+    }
+    return sz;
+}
+
+void draw_font_text(Canvas& c, int x, int y, std::string_view s, FontRole role, int px_size, Rgba col,
+                    bool shadow = true, int max_w = 0) {
+    if (s.empty())
+        return;
+    const int eff_px = fit_font_size(role, px_size, s, max_w);
+    if (!g_assets || !g_assets->has_fonts()) {
+        draw_text(c, x, y, s, fallback_scale_for_px(eff_px), col, shadow);
+        return;
+    }
+
+    int pen_x = x;
+    const int sh_dx = std::max(1, eff_px / 14);
+    const int sh_dy = std::max(1, eff_px / 12);
+
+    for (char ch : s) {
+        const RasterGlyph* rg = g_assets->get_glyph(role, eff_px, ch);
+        if (!rg) {
+            pen_x += std::max(4, eff_px / 3);
+            continue;
+        }
+        if (rg->width > 0 && rg->height > 0 && !rg->alpha.empty()) {
+            const int gx0 = pen_x + rg->x_off;
+            const int gy0 = y + rg->y_off;
+            if (shadow) {
+                for (int gy = 0; gy < rg->height; ++gy) {
+                    const uint8_t* arow = rg->alpha.data() + static_cast<size_t>(gy) * static_cast<size_t>(rg->width);
+                    for (int gx = 0; gx < rg->width; ++gx) {
+                        const uint8_t a = arow[gx];
+                        if (a == 0)
+                            continue;
+                        const uint8_t sa = static_cast<uint8_t>((static_cast<uint32_t>(a) * 190u) / 255u);
+                        blend_pixel(c, gx0 + gx + sh_dx, gy0 + gy + sh_dy, Rgba{8, 10, 12, sa});
+                    }
+                }
+            }
+            for (int gy = 0; gy < rg->height; ++gy) {
+                const uint8_t* arow = rg->alpha.data() + static_cast<size_t>(gy) * static_cast<size_t>(rg->width);
+                for (int gx = 0; gx < rg->width; ++gx) {
+                    const uint8_t a = arow[gx];
+                    if (a == 0)
+                        continue;
+                    const uint8_t fa = static_cast<uint8_t>((static_cast<uint32_t>(a) * col.a) / 255u);
+                    blend_pixel(c, gx0 + gx, gy0 + gy, Rgba{col.r, col.g, col.b, fa});
+                }
+            }
+        }
+        pen_x += rg->advance_px;
+    }
+}
+
+// Centers text horizontally around cx and vertically around cy_mid
+void draw_font_centered(Canvas& c, int cx, int cy_mid, std::string_view s, FontRole role, int px_size,
+                        Rgba col, bool shadow = true, int max_w = 0) {
+    if (s.empty())
+        return;
+    const int eff_px = fit_font_size(role, px_size, s, max_w);
+    const int w = measure_font_w(role, eff_px, s);
+    const int h = font_line_h(role, eff_px);
+    draw_font_text(c, cx - w / 2, cy_mid - h / 2, s, role, eff_px, col, shadow, 0);
+}
+
+void draw_font_left_mid(Canvas& c, int x, int cy_mid, std::string_view s, FontRole role, int px_size,
+                        Rgba col, bool shadow = true, int max_w = 0) {
+    if (s.empty())
+        return;
+    const int eff_px = fit_font_size(role, px_size, s, max_w);
+    const int h = font_line_h(role, eff_px);
+    draw_font_text(c, x, cy_mid - h / 2, s, role, eff_px, col, shadow, 0);
+}
+
+std::vector<std::string> wrap_font_lines(std::string_view s, FontRole role, int px_size, int max_w, int max_lines = 2) {
+    std::vector<std::string> lines;
+    if (s.empty() || max_w <= 0 || max_lines <= 0)
+        return lines;
+    size_t pos = 0;
+    while (pos < s.size() && static_cast<int>(lines.size()) < max_lines) {
+        while (pos < s.size() && s[pos] == ' ')
+            ++pos;
+        if (pos >= s.size())
+            break;
+        size_t nl = s.find('\n', pos);
+        std::string_view seg = (nl == std::string_view::npos) ? s.substr(pos) : s.substr(pos, nl - pos);
+        std::string cur;
+        size_t i = 0;
+        while (i < seg.size()) {
+            while (i < seg.size() && seg[i] == ' ')
+                ++i;
+            if (i >= seg.size())
+                break;
+            size_t j = i;
+            while (j < seg.size() && seg[j] != ' ')
+                ++j;
+            std::string_view word = seg.substr(i, j - i);
+            std::string cand = cur.empty() ? std::string(word) : (cur + " " + std::string(word));
+            if (measure_font_w(role, px_size, cand) <= max_w) {
+                cur = std::move(cand);
+                i = j;
+            } else if (cur.empty()) {
+                cur = std::string(word);
+                i = j;
+                lines.push_back(std::move(cur));
+                cur.clear();
+                if (static_cast<int>(lines.size()) >= max_lines)
+                    break;
+            } else {
+                lines.push_back(std::move(cur));
+                cur.clear();
+                if (static_cast<int>(lines.size()) >= max_lines)
+                    break;
+            }
+        }
+        if (!cur.empty() && static_cast<int>(lines.size()) < max_lines) {
+            lines.push_back(std::move(cur));
+        }
+        if (nl == std::string_view::npos)
+            break;
+        pos = nl + 1;
+    }
+    return lines;
+}
+
+void draw_font_wrapped(Canvas& c, int x, int y, int max_w, int box_h, std::string_view s, FontRole role,
+                       int px_size, Rgba col, bool centered = false, int max_lines = 2, bool shadow = true) {
+    // Auto-shrink slightly if a single line overflows at max_lines==1 or if wrapped lines still exceed max_w
+    int eff_px = px_size;
+    auto lines = wrap_font_lines(s, role, eff_px, max_w, max_lines);
+    if (lines.empty())
+        return;
+    const int lh = font_line_h(role, eff_px);
+    const int gap = std::max(2, eff_px / 8);
+    const int total_h = static_cast<int>(lines.size()) * lh +
+                        std::max(0, static_cast<int>(lines.size()) - 1) * gap;
+    int cy = (box_h > 0) ? (y + (box_h - total_h) / 2) : y;
+    for (const auto& line : lines) {
+        if (centered)
+            draw_font_centered(c, x + max_w / 2, cy + lh / 2, line, role, eff_px, col, shadow, max_w);
+        else
+            draw_font_text(c, x, cy, line, role, eff_px, col, shadow, max_w);
+        cy += lh + gap;
+    }
+}
+
+void draw_kong_sprite_or_fallback(Canvas& c, int cx, int cy, int size, int letter_idx,
+                                  bool collected, bool hard_mode, float fallback_angle) {
+    const SpriteId normal_ids[4] = {
+        SpriteId::KongNormalK, SpriteId::KongNormalO, SpriteId::KongNormalN, SpriteId::KongNormalG};
+    const SpriteId hard_ids[4] = {
+        SpriteId::KongHardK, SpriteId::KongHardO, SpriteId::KongHardN, SpriteId::KongHardG};
+    const SpriteRgba* sp = get_sprite(hard_mode ? hard_ids[letter_idx] : normal_ids[letter_idx]);
+    if (sp) {
+        if (collected) {
+            blit_sprite_centered_h(c, *sp, cx, cy, size, false, 1.0f);
+        } else {
+            blit_sprite_centered_h(c, *sp, cx, cy, size, true, 0.50f);
+        }
+        return;
+    }
+    const char letters[4] = {'K', 'O', 'N', 'G'};
+    draw_kong_tile(c, cx, cy, size, letters[letter_idx], fallback_angle,
+                   collected ? KongTileState::BankedNormalGold : KongTileState::Uncollected);
+}
+
+void draw_puzzle_sprite_or_fallback(Canvas& c, int cx, int cy, int size, int index_1based, bool collected) {
+    const SpriteRgba* sp = get_sprite(collected ? SpriteId::BonusTallyPuzzle : SpriteId::BonusTallyPuzzleCutout);
+    if (sp) {
+        // Both BonusTallyPuzzle (256x256) and BonusTallyPuzzleCutout (128x256) share identical vertical extent;
+        // scaling by height ensures collected & missing pieces match 1:1 in physical size.
+        blit_sprite_centered_h(c, *sp, cx, cy, size, false, 1.0f);
+        return;
+    }
+    draw_puzzle_piece(c, cx, cy, size, index_1based,
+                      collected ? PuzzleSlotState::BankedGold : PuzzleSlotState::Missing, false);
+}
+
+void draw_medal_icon(Canvas& c, int cx, int cy, int r, TimeMedal medal);
+
+void draw_medal_sprite_or_fallback(Canvas& c, int cx, int cy, int size, TimeMedal medal) {
+    SpriteId sid = SpriteId::MedalGrey;
+    switch (medal) {
+    case TimeMedal::Bronze:    sid = SpriteId::MedalBronze;    break;
+    case TimeMedal::Silver:    sid = SpriteId::MedalSilver;    break;
+    case TimeMedal::Gold:      sid = SpriteId::MedalGold;      break;
+    case TimeMedal::ShinyGold: sid = SpriteId::MedalSuperGold; break;
+    default:                   sid = SpriteId::MedalGrey;      break;
+    }
+    if (const SpriteRgba* sp = get_sprite(sid)) {
+        blit_sprite_centered_h(c, *sp, cx, cy, size);
+        return;
+    }
+    draw_medal_icon(c, cx, cy, size / 2, medal);
+}
+
 void draw_chevron_arrow(Canvas& c, int cx, int cy, int half_w, int half_h, bool up, Rgba col) {
     const int thick = 4;
     for (int i = -half_w; i <= half_w; ++i) {
@@ -410,6 +718,14 @@ void draw_chevron_arrow(Canvas& c, int cx, int cy, int half_w, int half_h, bool 
 
 // ---- Tiki Timber & DK Gold Panel Primitives ----
 void draw_volcanic_background(Canvas& c) {
+    if (const SpriteRgba* parch = get_sprite(SpriteId::ParchmentBackground)) {
+        // Cover the 1240x1080 outer canvas cleanly with landscape parchment_background (1304x648),
+        // slightly overscaled so the inner parchment fills edge-to-edge without white margins.
+        blit_sprite_rect(c, *parch, -60, -40, c.width + 120, c.height + 80);
+        // Subtle warm dark vignette tint so dark driftwood cards pop with rich depth
+        fill_rect(c, 0, 0, c.width, c.height, Rgba{18, 12, 8, 56});
+        return;
+    }
     c.clear(theme::VolcanicSlate);
     // Subtle carved-stone horizontal texture bands (#182024)
     for (int y = 0; y < c.height; y += 24) {
@@ -853,34 +1169,40 @@ bool is_hard_layer(const DktfLiveState& state, const DktfUiState& ui) {
     return ui.settings.view_layer == SaveModeLayer::HardMode || state.slot.hard_mode_active;
 }
 
-void draw_title_card(Canvas& c, const char* pill_text) {
-    // Center atmospheric Tiki Timber & DK Gold title card
+void draw_title_card(Canvas& c, const char* caption_text) {
+    // Center atmospheric Tiki Timber & DK Gold title card (no horizontal lines, no caption box)
     draw_driftwood_card(c, 120, 140, 1000, 780, false);
-    draw_barrel_hoop_divider(c, 160, 210, 920);
 
-    // Custom DK Barrel + 4 K-O-N-G emblem tiles
-    draw_dk_barrel_emblem(c, 620, 355, 220, 170);
-
-    const float angles[4] = {-3.0f, 2.0f, -2.0f, 3.0f};
-    const char letters[4] = {'K', 'O', 'N', 'G'};
-    for (int i = 0; i < 4; ++i) {
-        draw_kong_tile(c, 365 + i * 170, 520, 88, letters[i], angles[i], KongTileState::BankedNormalGold);
+    if (const SpriteRgba* logo = get_sprite(SpriteId::GameLogoLarge)) {
+        blit_sprite_fit(c, *logo, 620, 442, 860, 480);
+    } else {
+        // Fallback procedural DK Barrel + 4 K-O-N-G emblem tiles
+        draw_dk_barrel_emblem(c, 620, 345, 220, 170);
+        const float angles[4] = {-3.0f, 2.0f, -2.0f, 3.0f};
+        const char letters[4] = {'K', 'O', 'N', 'G'};
+        for (int i = 0; i < 4; ++i) {
+            draw_kong_tile(c, 365 + i * 170, 510, 88, letters[i], angles[i], KongTileState::BankedNormalGold);
+        }
+        draw_font_centered(c, 620, 625, "DONKEY KONG COUNTRY", FontRole::Display, 40, theme::TextPrimary, true, 900);
+        draw_font_centered(c, 620, 682, "TROPICAL FREEZE", FontRole::Display, 48, theme::BananaAmber, true, 900);
     }
 
-    draw_text_centered(c, 620, 620, "DONKEY KONG COUNTRY", 5, theme::TextPrimary);
-    draw_text_centered(c, 620, 675, "TROPICAL FREEZE", 6, theme::BananaAmber);
-
-    draw_barrel_hoop_divider(c, 220, 748, 800);
-
-    // Status pill
-    fill_round_rect(c, 210, 782, 820, 64, 14, theme::TeakPanel);
-    stroke_round_rect(c, 210, 782, 820, 64, 14, 2, theme::BronzeBorder);
-    draw_text_centered(c, 620, 804, pill_text, 3, theme::TextMuted);
+    // Large, clean caption matching the logo width (no background box, no border, no divider lines)
+    draw_font_centered(c, 620, 786, caption_text, FontRole::Heading, 52, theme::TextPrimary, true, 860);
 }
 
 void draw_title_screen(Canvas& c) {
     draw_volcanic_background(c);
-    draw_title_card(c, "v0.5.0  -  Select a save file");
+    draw_title_card(c, "Dual Screen Companion v0.6.4");
+}
+
+std::string to_upper_ascii(std::string_view s) {
+    std::string out(s);
+    for (char& ch : out) {
+        if (ch >= 'a' && ch <= 'z')
+            ch = static_cast<char>(ch - ('a' - 'A'));
+    }
+    return out;
 }
 
 void draw_header(Canvas& c, const DktfLiveState& state) {
@@ -891,37 +1213,63 @@ void draw_header(Canvas& c, const DktfLiveState& state) {
     fill_round_rect(c, 24, 12, 560, 52, 12, theme::DriftwoodPanel);
     stroke_round_rect(c, 24, 12, 560, 52, 12, 2, theme::BronzeBorder);
     if (!state.in_save_slot) {
-        draw_text(c, 46, 28, "--", 3, theme::TextMuted);
+        draw_font_left_mid(c, 46, 38, "--", FontRole::Heading, 26, theme::TextMuted);
     } else if (state.active_stage_idx < 0 || state.active_stage_idx >= static_cast<int>(kStageCount)) {
-        draw_text(c, 46, 28, "WORLD", 3, theme::BananaAmber);
+        draw_font_left_mid(c, 46, 38, "WORLD", FontRole::Display, 28, theme::BananaAmber);
     } else {
         const auto& st = kStages[state.active_stage_idx];
         fill_round_rect(c, 36, 20, 98, 36, 8, theme::BronzeBorder);
-        draw_text_centered(c, 85, 28, st.code, 3, theme::BananaAmber);
-        draw_text_wrapped(c, 148, 12, 424, 52, st.name, 3, theme::TextPrimary, false, 2);
+        draw_font_centered(c, 85, 38, st.code, FontRole::Heading, 24, theme::BananaAmber, true, 88);
+        const std::string upper_name = to_upper_ascii(st.name);
+        draw_font_left_mid(c, 148, 38, upper_name, FontRole::Heading, 26, theme::TextPrimary, true, 424);
     }
 
-    // Right: Banana Coin badge
-    fill_round_rect(c, 868, 12, 164, 52, 12, theme::DriftwoodPanel);
-    stroke_round_rect(c, 868, 12, 164, 52, 12, 2, theme::BronzeBorder);
-    draw_banana_coin_icon(c, 898, 38, 16);
-    char coin_buf[16];
-    if (state.in_save_slot)
-        std::snprintf(coin_buf, sizeof(coin_buf), "%u", state.slot.banana_coins);
-    else
-        std::snprintf(coin_buf, sizeof(coin_buf), "--");
-    draw_text(c, 928, 24, coin_buf, 4, theme::BananaAmber);
+    // Right HUD counters — NO border boxes, clean "[ICON] ###" layout
+    const bool show_bananas = state.in_save_slot && !state.on_world_map &&
+                              state.active_stage_idx >= 0 &&
+                              state.active_stage_idx < static_cast<int>(kStageCount);
 
-    // Red Balloon badge
-    fill_round_rect(c, 1048, 12, 164, 52, 12, theme::DriftwoodPanel);
-    stroke_round_rect(c, 1048, 12, 164, 52, 12, 2, theme::BronzeBorder);
-    draw_red_balloon_icon(c, 1078, 38, 15);
+    char ban_buf[16];
+    char coin_buf[16];
     char bal_buf[16];
-    if (state.in_save_slot)
+    std::snprintf(ban_buf, sizeof(ban_buf), "%u", state.bananas);
+    if (state.in_save_slot) {
+        std::snprintf(coin_buf, sizeof(coin_buf), "%u", state.slot.banana_coins);
         std::snprintf(bal_buf, sizeof(bal_buf), "%u", state.slot.red_balloons);
-    else
+    } else {
+        std::snprintf(coin_buf, sizeof(coin_buf), "--");
         std::snprintf(bal_buf, sizeof(bal_buf), "--");
-    draw_text(c, 1108, 24, bal_buf, 4, theme::TextPrimary);
+    }
+
+    constexpr int kHudIconSz = 50;
+    constexpr int kHudFontPx = 38;
+    constexpr int kIconGap = 12;
+    constexpr int kItemGap = 32;
+
+    // Lay out right-to-left from x = 1212 so counters never collide regardless of 1..3 digits
+    int cur_right = 1212;
+    auto draw_hud_counter = [&](SpriteId sid, const char* txt, Rgba col, auto fallback_fn) {
+        const int tw = measure_font_w(FontRole::Display, kHudFontPx, txt);
+        const int item_w = kHudIconSz + kIconGap + tw;
+        const int x0 = cur_right - item_w;
+        if (const SpriteRgba* sp = get_sprite(sid)) {
+            blit_sprite_centered_h(c, *sp, x0 + kHudIconSz / 2, 38, kHudIconSz);
+        } else {
+            fallback_fn(x0 + kHudIconSz / 2, 38);
+        }
+        draw_font_left_mid(c, x0 + kHudIconSz + kIconGap, 38, txt, FontRole::Display, kHudFontPx, col);
+        cur_right = x0 - kItemGap;
+    };
+
+    // Order left-to-right: [Banana (in-stage only)]  [Coin]  [Balloon]
+    draw_hud_counter(SpriteId::PickupBalloon, bal_buf, theme::TextPrimary,
+                     [&](int cx, int cy) { draw_red_balloon_icon(c, cx, cy, 16); });
+    draw_hud_counter(SpriteId::PickupCoin, coin_buf, theme::BananaAmber,
+                     [&](int cx, int cy) { draw_banana_coin_icon(c, cx, cy, 17); });
+    if (show_bananas) {
+        draw_hud_counter(SpriteId::PickupBanana, ban_buf, theme::BananaAmber,
+                         [&](int cx, int cy) { fill_circle(c, static_cast<float>(cx), static_cast<float>(cy), 14.0f, theme::BananaAmber); });
+    }
 }
 
 void draw_navbar(Canvas& c, const DktfUiState& ui) {
@@ -937,12 +1285,11 @@ void draw_navbar(Canvas& c, const DktfUiState& ui) {
         const int bh = 64;
         const bool active = static_cast<int>(ui.active_tab) == i;
         fill_round_rect(c, bx, by, bw, bh, 12, active ? theme::DriftwoodElevated : theme::DriftwoodPanel);
-        stroke_round_rect(c, bx, by, bw, bh, 12, active ? 3 : 2,
-                          active ? theme::BananaAmber : theme::BronzeBorder);
-        draw_text_centered(c, bx + bw / 2, by + 21, labels[i], 3,
-                           active ? theme::TextPrimary : theme::TextMuted);
+        stroke_round_rect(c, bx, by, bw, bh, 12, 2, theme::BronzeBorder);
+        draw_font_centered(c, bx + bw / 2, by + bh / 2 - 2, labels[i], FontRole::Display, 32,
+                           active ? theme::TextPrimary : theme::TextMuted, true, bw - 32);
         if (active) {
-            fill_round_rect(c, bx + 64, by + bh - 8, bw - 128, 5, 2, theme::BananaAmber);
+            fill_round_rect(c, bx + 48, by + bh - 8, bw - 96, 6, 3, theme::BananaAmber);
         }
     }
 
@@ -955,58 +1302,83 @@ void draw_navbar(Canvas& c, const DktfUiState& ui) {
 
 void draw_exit_and_bonus_cards(Canvas& c, int y, int h, const StageMeta& meta, const StageSaveRecord& rec,
                                const DktfLiveState& state, bool show_ta_targets) {
-    draw_driftwood_card(c, 28, y, 580, h, false);
-    draw_text(c, 52, y + 14, "EXIT", 4, theme::BananaAmber);
-    draw_barrel_hoop_divider(c, 48, y + 54, 540);
-    if (show_ta_targets) {
-        if (meta.has_secret_exit) {
-            const bool found = rec.secret_exit_found || state.live_secret_exit_triggered;
-            char sec_buf[48];
-            std::snprintf(sec_buf, sizeof(sec_buf), "SECRET EXIT -> %s", meta.secret_unlocks);
-            draw_text_centered(c, 318, y + 74, sec_buf, 3, found ? theme::CanopyEmerald : theme::TextPrimary);
-        } else {
-            draw_text_centered(c, 318, y + 74, "STANDARD GOAL ONLY", 3, theme::TextMuted);
+    (void)rec;
+    (void)state;
+    // Helper to draw an inline "HEADER   VALUE" pair in Display font centered horizontally at cx and vertically at cy
+    auto draw_inline_pair = [&](int cx, int cy, const char* hdr, const char* val,
+                                int px, Rgba val_col, int max_total_w) {
+        const int gap = 20;
+        int eff_px = px;
+        while (eff_px > 18 &&
+               measure_font_w(FontRole::Display, eff_px, hdr) + gap +
+                   measure_font_w(FontRole::Display, eff_px, val) > max_total_w) {
+            eff_px -= 2;
         }
-        char b_t[16], s_t[16], g_t[16];
-        format_time_sec(meta.ta.bronze_sec, b_t, sizeof(b_t));
-        format_time_sec(meta.ta.silver_sec, s_t, sizeof(s_t));
-        format_time_sec(meta.ta.gold_sec, g_t, sizeof(g_t));
-        char ta_line[64];
-        std::snprintf(ta_line, sizeof(ta_line), "B %s   S %s   G %s", b_t, s_t, g_t);
-        fill_round_rect(c, 52, y + 120, 532, 54, 10, theme::TeakPanel);
-        stroke_round_rect(c, 52, y + 120, 532, 54, 10, 2, theme::BronzeBorder);
-        draw_text_centered(c, 318, y + 137, ta_line, 3, theme::TextPrimary);
-    } else if (meta.has_secret_exit) {
-        const bool found = rec.secret_exit_found || state.live_secret_exit_triggered;
-        char sec_buf[48];
-        std::snprintf(sec_buf, sizeof(sec_buf), "SECRET EXIT -> %s", meta.secret_unlocks);
-        draw_text(c, 52, y + 84, sec_buf, 3, found ? theme::CanopyEmerald : theme::TextPrimary);
+        const int hw = measure_font_w(FontRole::Display, eff_px, hdr);
+        const int vw = measure_font_w(FontRole::Display, eff_px, val);
+        const int total_w = hw + gap + vw;
+        const int x0 = cx - total_w / 2;
+        draw_font_left_mid(c, x0, cy, hdr, FontRole::Display, eff_px, theme::BananaAmber);
+        draw_font_left_mid(c, x0 + hw + gap, cy, val, FontRole::Display, eff_px, val_col);
+    };
+
+    // ---- Left Card: SECRET EXITS (+ optional Time Attack Medal targets without bounding box) ----
+    draw_driftwood_card(c, 28, y, 580, h, false);
+    char exit_val[16];
+    if (meta.has_secret_exit) {
+        const int exit_cnt = (std::strchr(meta.secret_unlocks, ',') != nullptr) ? 2 : 1;
+        std::snprintf(exit_val, sizeof(exit_val), "X%d", exit_cnt);
     } else {
-        draw_text(c, 52, y + 84, "STANDARD GOAL ONLY", 3, theme::TextPrimary);
+        std::snprintf(exit_val, sizeof(exit_val), "NONE");
     }
 
-    draw_driftwood_card(c, 632, y, 580, h, false);
-    draw_text(c, 656, y + 14, "BONUS ROOMS", 4, theme::BananaAmber);
-    draw_barrel_hoop_divider(c, 652, y + 54, 540);
-    if (meta.bonus_rooms == 0) {
-        draw_text(c, 656, y + 84, "NONE IN THIS STAGE", 3, theme::TextMuted);
-    } else {
-        char b_buf[32];
-        std::snprintf(b_buf, sizeof(b_buf), "%u BONUS ROOM%s",
-                      meta.bonus_rooms, meta.bonus_rooms == 1 ? "" : "S");
-        draw_text(c, 656, y + 78, b_buf, 4, theme::TextPrimary);
-        if (state.live_bonus_cleared > 0) {
-            char live_b[32];
-            std::snprintf(live_b, sizeof(live_b), "%u / %u THIS RUN",
-                          state.live_bonus_cleared, meta.bonus_rooms);
-            draw_text(c, 656, y + 128, live_b, 3, theme::CanopyEmerald);
+    if (show_ta_targets) {
+        draw_inline_pair(318, y + 36, "SECRET EXITS", exit_val, 28, theme::TextPrimary, 532);
+
+        // Bronze / Silver / Gold medal icons + target times directly on card (no bounding box)
+        char t_str[3][16];
+        format_time_sec(meta.ta.bronze_sec, t_str[0], sizeof(t_str[0]));
+        format_time_sec(meta.ta.silver_sec, t_str[1], sizeof(t_str[1]));
+        format_time_sec(meta.ta.gold_sec, t_str[2], sizeof(t_str[2]));
+        const TimeMedal medals[3] = {TimeMedal::Bronze, TimeMedal::Silver, TimeMedal::Gold};
+
+        constexpr int kMedalSz = 38;
+        constexpr int kIconTextGap = 8;
+        constexpr int kItemGap = 34;
+        constexpr int kTimePx = 25;
+        int item_w[3]{};
+        int row_w = 0;
+        for (int i = 0; i < 3; ++i) {
+            item_w[i] = kMedalSz + kIconTextGap + measure_font_w(FontRole::Body, kTimePx, t_str[i]);
+            row_w += item_w[i];
         }
+        row_w += kItemGap * 2;
+        int rx = 318 - row_w / 2;
+        const int ty = y + 94;
+        for (int i = 0; i < 3; ++i) {
+            draw_medal_sprite_or_fallback(c, rx + kMedalSz / 2, ty, kMedalSz, medals[i]);
+            draw_font_left_mid(c, rx + kMedalSz + kIconTextGap, ty, t_str[i], FontRole::Body, kTimePx,
+                               theme::TextPrimary);
+            rx += item_w[i] + kItemGap;
+        }
+    } else {
+        draw_inline_pair(318, y + h / 2, "SECRET EXITS", exit_val, 30, theme::TextPrimary, 532);
+    }
+
+    // ---- Right Card: BONUS ROOMS (always 1 line, centered vertically, Display font white value) ----
+    draw_driftwood_card(c, 632, y, 580, h, false);
+    if (meta.bonus_rooms == 0) {
+        draw_inline_pair(922, y + h / 2, "BONUS ROOMS", "NONE", 30, theme::TextPrimary, 532);
+    } else {
+        char b_buf[16];
+        std::snprintf(b_buf, sizeof(b_buf), "X%u", meta.bonus_rooms);
+        draw_inline_pair(922, y + h / 2, "BONUS ROOMS", b_buf, 30, theme::TextPrimary, 532);
     }
 }
 
 void draw_stage_tab(Canvas& c, const DktfLiveState& state, const DktfUiState& ui) {
     if (state.active_stage_idx < 0 || state.active_stage_idx >= static_cast<int>(kStageCount)) {
-        draw_title_card(c, "Select a level");
+        draw_title_card(c, "Select a Level");
         return;
     }
 
@@ -1015,30 +1387,23 @@ void draw_stage_tab(Canvas& c, const DktfLiveState& state, const DktfUiState& ui
     const StageMeta& meta = kStages[st_idx];
     const StageSaveRecord& rec = hard_data ? state.slot.hard_stages[st_idx] : state.slot.normal_stages[st_idx];
 
-    // 1. K-O-N-G Letters Card (y=88..364, h=276)
-    draw_driftwood_card(c, 28, 88, 1184, 276, false);
-    fill_round_rect(c, 48, 100, 396, 44, 10, theme::TeakPanel);
-    draw_text(c, 66, 109, "K-O-N-G LETTERS", 4, theme::BananaAmber);
-    const char* mode_lbl = hard_data ? "HARD MODE" : "NORMAL MODE";
-    const int mode_w = measure_text_w(mode_lbl, 3);
-    draw_text(c, 1192 - mode_w, 112, mode_lbl, 3, theme::TextMuted);
-    draw_barrel_hoop_divider(c, 48, 156, 1144);
+    // 1. K-O-N-G Letters Card (y=88..410, h=322 — no header background box, no divider)
+    draw_driftwood_card(c, 28, 88, 1184, 322, false);
+    draw_font_left_mid(c, 56, 120, "K-O-N-G LETTERS", FontRole::Display, 30, theme::BananaAmber, true, 440);
 
     if (!meta.has_kong_letters) {
-        draw_text_centered(c, 620, 248, "NO K-O-N-G LETTERS IN THIS STAGE", 3, theme::TextMuted);
+        draw_font_centered(c, 620, 266, "NONE", FontRole::Display, 44, theme::TextPrimary);
     } else {
         const float angles[4] = {-3.0f, 2.0f, -2.0f, 3.0f};
-        const char letters[4] = {'K', 'O', 'N', 'G'};
         for (int i = 0; i < 4; ++i) {
             const uint8_t bit = static_cast<uint8_t>(1u << i);
             const bool collected = ((rec.kong_mask | state.live_kong_mask) & bit) != 0;
-            const KongTileState kst = collected ? KongTileState::BankedNormalGold : KongTileState::Uncollected;
-            draw_kong_tile(c, 236 + i * 256, 260, 144, letters[i], angles[i], kst);
+            draw_kong_sprite_or_fallback(c, 218 + i * 268, 274, 212, i, collected, hard_data, angles[i]);
         }
     }
 
-    // 2. Puzzle Pieces Card (y=380..622, h=242)
-    draw_driftwood_card(c, 28, 380, 1184, 242, false);
+    // 2. Puzzle Pieces Card (y=424..710, h=286 — no header background box, no divider)
+    draw_driftwood_card(c, 28, 424, 1184, 286, false);
     const uint16_t combined_puz = rec.puzzle_mask | state.live_puzzle_mask;
     int puz_got = 0;
     for (int i = 0; i < meta.puzzle_pieces; ++i) {
@@ -1047,30 +1412,26 @@ void draw_stage_tab(Canvas& c, const DktfLiveState& state, const DktfUiState& ui
     }
     char puz_hdr[48];
     std::snprintf(puz_hdr, sizeof(puz_hdr), "PUZZLE PIECES (%d/%u)", puz_got, meta.puzzle_pieces);
-    fill_round_rect(c, 48, 392, 512, 44, 10, theme::TeakPanel);
-    draw_text(c, 66, 401, puz_hdr, 4, theme::BananaAmber);
-    draw_barrel_hoop_divider(c, 48, 448, 1144);
+    draw_font_left_mid(c, 56, 456, puz_hdr, FontRole::Display, 30, theme::BananaAmber, true, 520);
 
     if (meta.puzzle_pieces == 0) {
-        draw_text_centered(c, 620, 526, "BOSS STAGE - NO PUZZLE PIECES", 4, theme::TextMuted);
+        draw_font_centered(c, 620, 592, "BOSS STAGE - NO PUZZLE PIECES", FontRole::Body, 28, theme::TextMuted, true, 1100);
     } else {
         const int count = meta.puzzle_pieces;
-        const int slot_sz = (count <= 5) ? 104 : (count <= 7 ? 96 : 88);
-        const int spacing = (count <= 5) ? 176 : (count <= 7 ? 148 : 122);
+        const int slot_sz = (count <= 5) ? 184 : (count <= 7 ? 164 : 132);
+        const int spacing = (count <= 5) ? 208 : (count <= 7 ? 158 : 124);
         const int start_x = 620 - ((count - 1) * spacing) / 2;
         for (int i = 0; i < count; ++i) {
             const uint16_t bit = static_cast<uint16_t>(1u << i);
             const bool collected = (combined_puz & bit) != 0;
-            const PuzzleSlotState pst = collected ? PuzzleSlotState::BankedGold : PuzzleSlotState::Missing;
-            draw_puzzle_piece(c, start_x + i * spacing, 536, slot_sz, i + 1, pst,
-                              ui.settings.highlight_missing_puzzle_numbers);
+            draw_puzzle_sprite_or_fallback(c, start_x + i * spacing, 592, slot_sz, i + 1, collected);
         }
     }
 
-    // 3. Stage Secrets Row: EXIT STATUS (left) & BONUS ROOMS (right) (y=638..858, h=220)
-    draw_exit_and_bonus_cards(c, 638, 220, meta, rec, state, ui.settings.show_ta_targets_in_stage);
+    // 3. Compact Stage Secrets Row: EXIT (left) & BONUS ROOMS (right) (y=724..860, h=136)
+    draw_exit_and_bonus_cards(c, 724, 136, meta, rec, state, ui.settings.show_ta_targets_in_stage);
 
-    // 4. Full-width Launcher Plank Button (50% taller: y=874..976, h=102; enabled for any playable stage)
+    // 4. Full-width Launcher Plank Button (y=874..976, h=102)
     const bool tracker_available = state.active_stage_idx >= 0 &&
                                    state.active_stage_idx < static_cast<int>(kStageCount);
     const int btn_x = 28;
@@ -1086,15 +1447,20 @@ void draw_stage_tab(Canvas& c, const DktfLiveState& state, const DktfUiState& ui
                       tracker_available ? theme::BrassHighlight : theme::BronzeBorder);
     draw_corner_rivets(c, btn_x, btn_y, btn_w, btn_h, 16, 4.0f,
                        tracker_available ? theme::BrassHighlight : theme::BronzeBorder);
-    const char* tracker_lbl = "SHOW LIVE PROGRESS (EXPERIMENTAL)";
-    constexpr int kBarrelW = 38;
-    constexpr int kBarrelH = 46;
-    constexpr int kBarrelGap = 20;
-    const int total_w = kBarrelW + kBarrelGap + measure_text_w(tracker_lbl, 4);
+    const char* tracker_lbl = "SHOW LIVE PROGRESS";
+    constexpr int kBarrelSz = 78;
+    constexpr int kBarrelGap = 22;
+    const int lbl_px = fit_font_size(FontRole::Display, 34, tracker_lbl, btn_w - 160);
+    const int total_w = kBarrelSz + kBarrelGap + measure_font_w(FontRole::Display, lbl_px, tracker_lbl);
     const int gx = 620 - total_w / 2;
-    draw_mini_dk_barrel(c, gx + kBarrelW / 2, btn_y + btn_h / 2, kBarrelW, kBarrelH, tracker_available);
-    draw_text(c, gx + kBarrelW + kBarrelGap, btn_y + 37, tracker_lbl, 4,
-              tracker_available ? theme::TextPrimary : theme::TextDim);
+    if (const SpriteRgba* brl = get_sprite(SpriteId::MenuBarrelDk)) {
+        blit_sprite_centered_h(c, *brl, gx + kBarrelSz / 2, btn_y + btn_h / 2, kBarrelSz,
+                               !tracker_available, tracker_available ? 1.0f : 0.5f);
+    } else {
+        draw_mini_dk_barrel(c, gx + kBarrelSz / 2, btn_y + btn_h / 2, 46, 56, tracker_available);
+    }
+    draw_font_left_mid(c, gx + kBarrelSz + kBarrelGap, btn_y + btn_h / 2, tracker_lbl, FontRole::Display, lbl_px,
+                       tracker_available ? theme::TextPrimary : theme::TextDim);
 }
 
 void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const DktfUiState& ui) {
@@ -1106,9 +1472,10 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
     const StageSaveRecord& rec = hard_data ? state.slot.hard_stages[st_idx] : state.slot.normal_stages[st_idx];
     const StageTrackCoords& coords = kStageCoords[st_idx];
 
-    // Opaque VolcanicSlate backdrop between Header and NavBar so the underlying LEVEL layer never peeks through
-    fill_rect(c, 0, theme::HeaderH, theme::CanvasW, theme::CanvasH - theme::HeaderH - theme::NavBarH,
-              theme::VolcanicSlate);
+    // Opaque backdrop between Header and NavBar so the underlying LEVEL layer never peeks through
+    c.set_clip(0, theme::HeaderH, theme::CanvasW, theme::CanvasH - theme::HeaderH - theme::NavBarH);
+    draw_volcanic_background(c);
+    c.clear_clip();
 
     // Full-width, taller driftwood/bronze overlay panel (x=12..1228, y=80..984, w=1216, h=904)
     const int px = 12;
@@ -1135,12 +1502,12 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
 
     // Header Row (y=80..152)
     const bool show_pct = ui.settings.show_tracker_percentages;
-    draw_text(c, 44, 104, "LIVE PROGRESS TRACKER", 3, theme::BananaAmber);
+    draw_font_left_mid(c, 44, 118, "LIVE PROGRESS TRACKER", FontRole::Display, 30, theme::BananaAmber, true, 900);
 
     // Square bronze/terracotta X close button (x=1144, y=90, 56x56)
     fill_round_rect(c, 1144, 90, 56, 56, 10, Rgba{0x7A, 0x2A, 0x22, 255});
     stroke_round_rect(c, 1144, 90, 56, 56, 10, 2, theme::BrassHighlight);
-    draw_text_centered(c, 1172, 107, "X", 3, theme::TextPrimary);
+    draw_font_centered(c, 1172, 118, "X", FontRole::Display, 28, theme::TextPrimary);
 
     draw_barrel_hoop_divider(c, 36, 152, 1168);
 
@@ -1159,9 +1526,10 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
             std::snprintf(dk_badge, sizeof(dk_badge), "DK: BONUS");
         else
             std::snprintf(dk_badge, sizeof(dk_badge), "DK: %d%%", dk_pct);
-        fill_round_rect(c, 44, 166, 224, 52, 10, theme::TeakPanel);
-        stroke_round_rect(c, 44, 166, 224, 52, 10, 2, has_live_coord ? theme::BananaAmber : theme::BronzeBorder);
-        draw_text_centered(c, 156, 182, dk_badge, 3, has_live_coord ? theme::BananaAmber : theme::TextMuted);
+        fill_round_rect(c, 44, 166, 236, 52, 10, theme::TeakPanel);
+        stroke_round_rect(c, 44, 166, 236, 52, 10, 2, has_live_coord ? theme::BananaAmber : theme::BronzeBorder);
+        draw_font_centered(c, 162, 192, dk_badge, FontRole::Display, 30,
+                           has_live_coord ? theme::BananaAmber : theme::TextMuted, true, 216);
     }
 
     // Top-right [ FIT | FOLLOW ] segmented mode toggle (x=956..1200, y=166..218) — hidden when outside a stage / no live coords
@@ -1178,8 +1546,10 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
             fill_round_rect(c, 1078, 168, 120, 48, 8, theme::DriftwoodElevated);
             stroke_round_rect(c, 1078, 168, 120, 48, 8, 2, theme::BananaAmber);
         }
-        draw_text_centered(c, 1017, 183, "FIT", 2, !follow_selected ? theme::BananaAmber : theme::TextMuted);
-        draw_text_centered(c, 1139, 183, "FOLLOW", 2, follow_selected ? theme::BananaAmber : theme::TextMuted);
+        draw_font_centered(c, 1018, 192, "FIT", FontRole::Body, 22,
+                           !follow_selected ? theme::BananaAmber : theme::TextMuted, true, 108);
+        draw_font_centered(c, 1138, 192, "FOLLOW", FontRole::Body, 22,
+                           follow_selected ? theme::BananaAmber : theme::TextMuted, true, 108);
     }
 
     // Viewport & Camera Window Math
@@ -1188,9 +1558,10 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
     const float cam_t = ui.has_tracker_cam_t ? ui.tracker_cam_t : dk_t;
     const float view_t0 = follow_active ? std::clamp(cam_t - kBehindSpan, 0.0f, 1.0f - kWindowSpan) : 0.0f;
     const float view_t1 = follow_active ? (view_t0 + kWindowSpan) : 1.0f;
-    const int view_x = 166;
-    const int view_w = 908;
-    const int track_y = 426;
+    // Track spans from "LIVE" left edge (x=44) to X close button right edge (x=1200)
+    const int view_x = 44;
+    const int view_w = 1156;
+    const int track_y = 466;
 
     auto t_to_x = [&](float t) -> int {
         return view_x + static_cast<int>(std::lround(((t - view_t0) / (view_t1 - view_t0)) * view_w));
@@ -1201,26 +1572,18 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
         const int p0 = static_cast<int>(std::lround(view_t0 * 100.0f));
         const int p1 = static_cast<int>(std::lround(view_t1 * 100.0f));
         std::snprintf(win_buf, sizeof(win_buf), "VIEW: %d%% - %d%%", p0, p1);
-        fill_round_rect(c, 284, 166, 256, 52, 10, theme::TeakPanel);
-        stroke_round_rect(c, 284, 166, 256, 52, 10, 2, theme::BronzeBorder);
-        draw_text_centered(c, 412, 184, win_buf, 2, theme::TextMuted);
+        fill_round_rect(c, 294, 166, 272, 52, 10, theme::TeakPanel);
+        stroke_round_rect(c, 294, 166, 272, 52, 10, 2, theme::BronzeBorder);
+        draw_font_centered(c, 430, 192, win_buf, FontRole::Body, 25, theme::TextMuted, true, 252);
     }
 
     if (follow_active) {
-        // Clip scrolling track/collectibles strictly between top controls (y=226) and bottom cards (y=734)
-        c.set_clip(44, 226, 1156, 508);
+        // Clip scrolling track/collectibles strictly between top controls (y=226) and bottom cards (y=816)
+        c.set_clip(44, 226, 1156, 590);
     }
 
-    // Track bar & identical 108x60 START/GOAL anchor boxes in both FIT and FOLLOW
+    // Track bar (no START/GOAL boxes; aligned to x=44..1200 matching "LIVE" and X button edges)
     if (!follow_active) {
-        fill_round_rect(c, 48, track_y - 23, 108, 60, 10, theme::TeakPanel);
-        stroke_round_rect(c, 48, track_y - 23, 108, 60, 10, 2, theme::BrassHighlight);
-        draw_text_centered(c, 102, track_y, "START", 2, theme::TextPrimary);
-
-        fill_round_rect(c, 1084, track_y - 23, 108, 60, 10, theme::TeakPanel);
-        stroke_round_rect(c, 1084, track_y - 23, 108, 60, 10, 2, theme::BrassHighlight);
-        draw_text_centered(c, 1138, track_y, "GOAL", 2, theme::BananaAmber);
-
         fill_round_rect(c, view_x, track_y, view_w, 14, 7, theme::RecessedStone);
         stroke_round_rect(c, view_x, track_y, view_w, 14, 7, 2, theme::BronzeBorder);
         if (has_live_coord) {
@@ -1254,34 +1617,12 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
                           major ? Rgba{0x8E, 0x7A, 0x62, 190} : Rgba{0x6E, 0x5C, 0x48, 140});
             }
         }
-        // Identical 108x60 START & GOAL anchor boxes scrolling at the ends of the track
-        const int sx_box = x0 - 118;
-        if (sx_box + 108 >= 44 && sx_box <= 1200) {
-            fill_round_rect(c, sx_box, track_y - 23, 108, 60, 10, theme::TeakPanel);
-            stroke_round_rect(c, sx_box, track_y - 23, 108, 60, 10, 2, theme::BrassHighlight);
-            draw_text_centered(c, sx_box + 54, track_y, "START", 2, theme::TextPrimary);
-        }
-        const int gx_box = x1 + 10;
-        if (gx_box + 108 >= 44 && gx_box <= 1200) {
-            fill_round_rect(c, gx_box, track_y - 23, 108, 60, 10, theme::TeakPanel);
-            stroke_round_rect(c, gx_box, track_y - 23, 108, 60, 10, 2, theme::BrassHighlight);
-            draw_text_centered(c, gx_box + 54, track_y, "GOAL", 2, theme::BananaAmber);
-        }
     }
 
-    // Above track: K-O-N-G letter tiles (y=256, below controls row y=166..218) with non-overlapping doglegs
+    // Above track: K-O-N-G letter tiles (y=268, below controls row y=166..218) with non-overlapping doglegs
     int kong_pin_x[4]{};
     int kong_pin_n = 0;
-    const char letters[4] = {'K', 'O', 'N', 'G'};
-    if (!meta.has_kong_letters) {
-        if (follow_active) c.clear_clip();
-        draw_text_centered(c, 620, 276,
-                           meta.is_boss ? "BOSS STAGE - NO K-O-N-G LETTERS"
-                                        : (meta.is_k_stage ? "SECRET K-STAGE - NO K-O-N-G LETTERS"
-                                                           : "NO K-O-N-G LETTERS IN THIS STAGE"),
-                           3, theme::TextMuted);
-        if (follow_active) c.set_clip(44, 226, 1156, 508);
-    } else {
+    if (meta.has_kong_letters) {
         int tile_x[4]{};
         for (int i = 0; i < 4; ++i) {
             const float kt = std::clamp(coords.kong_t[i], 0.02f, 0.98f);
@@ -1289,16 +1630,19 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
             tile_x[i] = kong_pin_x[i];
         }
         kong_pin_n = 4;
+        if (!follow_active && tile_x[0] < view_x + 58) {
+            tile_x[0] = view_x + 58;
+        }
         for (int i = 1; i < 4; ++i) {
-            if (tile_x[i] - tile_x[i - 1] < 96) {
-                tile_x[i] = tile_x[i - 1] + 96;
+            if (tile_x[i] - tile_x[i - 1] < 132) {
+                tile_x[i] = tile_x[i - 1] + 132;
             }
         }
-        if (!follow_active && tile_x[3] > view_x + view_w - 42) {
-            tile_x[3] = view_x + view_w - 42;
+        if (!follow_active && tile_x[3] > view_x + view_w - 58) {
+            tile_x[3] = view_x + view_w - 58;
             for (int i = 2; i >= 0; --i) {
-                if (tile_x[i + 1] - tile_x[i] < 96)
-                    tile_x[i] = tile_x[i + 1] - 96;
+                if (tile_x[i + 1] - tile_x[i] < 132)
+                    tile_x[i] = tile_x[i + 1] - 132;
             }
         }
 
@@ -1310,28 +1654,27 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
             const int pct = static_cast<int>(std::lround(kt * 100.0f));
             const uint8_t bit = static_cast<uint8_t>(1u << i);
             const bool collected = ((rec.kong_mask | state.live_kong_mask) & bit) != 0;
-            const KongTileState kst = collected ? KongTileState::BankedNormalGold : KongTileState::Uncollected;
 
             const bool missed = (!collected && has_live_coord && kt < dk_t);
             const Rgba line_col = collected ? theme::BananaAmber
                                             : (missed ? theme::BarrelCrimson : theme::TextDim);
-            const int line_top = show_pct ? 328 : 306;
+            const int line_top = show_pct ? 380 : 352;
 
             if (tile_x[i] == kong_pin_x[i]) {
                 draw_dashed_line_v(c, kong_pin_x[i], line_top, track_y - 4, 2, 5, 4, line_col);
             } else {
-                const int mid_y = 336 + i * 7;
+                const int mid_y = 386 + i * 7;
                 draw_dashed_line_v(c, tile_x[i], line_top, mid_y, 2, 5, 4, line_col);
                 draw_dashed_line_h(c, tile_x[i], kong_pin_x[i], mid_y, 2, 5, 4, line_col);
                 draw_dashed_line_v(c, kong_pin_x[i], mid_y, track_y - 4, 2, 5, 4, line_col);
             }
             fill_circle(c, static_cast<float>(kong_pin_x[i]), static_cast<float>(track_y - 4), 5.0f, line_col);
 
-            draw_kong_tile(c, tile_x[i], 268, 68, letters[i], 0.0f, kst);
+            draw_kong_sprite_or_fallback(c, tile_x[i], 292, 112, i, collected, hard_data, 0.0f);
             if (show_pct) {
                 char pct_buf[12];
                 std::snprintf(pct_buf, sizeof(pct_buf), "%d%%", pct);
-                draw_text_centered(c, tile_x[i], 308, pct_buf, 2,
+                draw_font_centered(c, tile_x[i], 366, pct_buf, FontRole::Body, 25,
                                    collected ? theme::BananaAmber : theme::TextMuted);
             }
         }
@@ -1381,20 +1724,21 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
         const Rgba b_bg = b_cleared ? theme::CanopyEmeraldDark : theme::TeakPanel;
         const Rgba b_rim = b_cleared ? theme::CanopyEmerald : theme::BronzeBorder;
 
-        const int bw = 46;
+        const int bw = 64;
+        const int bh = 38;
         const int box_x = nudge_away_from_pins(bx, bw);
         placed_boxes[placed_n++] = {box_x, box_x + bw};
 
-        fill_rect(c, bx - 1, track_y - 26, 2, 26, b_rim);
+        fill_rect(c, bx - 1, track_y - 30, 2, 30, b_rim);
         fill_circle(c, static_cast<float>(bx), static_cast<float>(track_y - 2), 4.0f, b_rim);
-        fill_round_rect(c, box_x, track_y - 56, bw, 30, 7, b_bg);
-        stroke_round_rect(c, box_x, track_y - 56, bw, 30, 7, 2, b_rim);
+        fill_round_rect(c, box_x, track_y - 68, bw, bh, 8, b_bg);
+        stroke_round_rect(c, box_x, track_y - 68, bw, bh, 8, 2, b_rim);
         char b_lbl[4];
         std::snprintf(b_lbl, sizeof(b_lbl), "B%u", static_cast<unsigned>(bi + 1));
-        draw_text_centered(c, box_x + bw / 2, track_y - 48, b_lbl, 2, theme::TextPrimary);
+        draw_font_centered(c, box_x + bw / 2, track_y - 49, b_lbl, FontRole::Body, 25, theme::TextPrimary);
     }
 
-    // Secret Exit flag pin — says "EXIT", scale 2, always white text, shifted up above DK barrel
+    // Secret Exit flag pin — larger "EXIT" box above DK barrel
     if (meta.has_secret_exit && coords.secret_exit_t > 0.01f) {
         const float st = std::clamp(coords.secret_exit_t, 0.05f, 0.95f);
         const int sx = t_to_x(st);
@@ -1403,27 +1747,28 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
             const Rgba s_bg = sec_found ? theme::CanopyEmeraldDark : theme::TeakPanel;
             const Rgba s_rim = sec_found ? theme::CanopyEmerald : theme::BronzeBorder;
 
-            const int sw = 72;
+            const int sw = 96;
+            const int sh = 38;
             const int sbox_x = nudge_away_from_pins(sx, sw);
-            fill_rect(c, sx - 1, track_y - 26, 2, 26, s_rim);
+            fill_rect(c, sx - 1, track_y - 30, 2, 30, s_rim);
             fill_circle(c, static_cast<float>(sx), static_cast<float>(track_y + 7), 5.0f, s_rim);
-            fill_round_rect(c, sbox_x, track_y - 56, sw, 30, 7, s_bg);
-            stroke_round_rect(c, sbox_x, track_y - 56, sw, 30, 7, 2, s_rim);
-            draw_text_centered(c, sbox_x + sw / 2, track_y - 48, "EXIT", 2, theme::TextPrimary);
+            fill_round_rect(c, sbox_x, track_y - 68, sw, sh, 8, s_bg);
+            stroke_round_rect(c, sbox_x, track_y - 68, sw, sh, 8, 2, s_rim);
+            draw_font_centered(c, sbox_x + sw / 2, track_y - 49, "EXIT", FontRole::Body, 25, theme::TextPrimary);
         }
     }
 
-    // Below track: Larger 76px Puzzle Pieces #1..#N with dedicated non-overlapping dogleg lanes
+    // Below track: Clean ~2x Puzzle Piece sprites with #1..#N neatly underneath
     if (meta.puzzle_pieces == 0) {
         if (follow_active) c.clear_clip();
-        draw_text_centered(c, 620, 560, "BOSS STAGE - NO PUZZLE PIECES", 4, theme::TextMuted);
-        if (follow_active) c.set_clip(44, 226, 1156, 508);
+        draw_font_centered(c, 620, 650, "BOSS STAGE - NO PUZZLE PIECES", FontRole::Body, 28, theme::TextMuted, true, 1100);
+        if (follow_active) c.set_clip(44, 226, 1156, 590);
     } else {
         const int count = meta.puzzle_pieces;
-        const int spacing = (count <= 5) ? 184 : (count <= 7 ? 148 : 118);
+        const int spacing = (count <= 5) ? 196 : (count <= 7 ? 154 : 122);
         const int start_x = 620 - ((count - 1) * spacing) / 2;
-        const int piece_cy = 636;
-        const int piece_sz = 76;
+        const int piece_cy = 682;
+        const int piece_sz = (count <= 5) ? 128 : (count <= 7 ? 116 : 98);
 
         int piece_x_arr[9]{};
         int pin_x_arr[9]{};
@@ -1433,10 +1778,10 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
             piece_x_arr[i] = follow_active ? pin_x_arr[i] : (start_x + i * spacing);
         }
         if (follow_active) {
-            // Keep pieces centered on their true track positions unless closer than 98px
+            // Keep pieces centered on their true track positions unless closer than 118px
             for (int i = 1; i < count; ++i) {
-                if (piece_x_arr[i] - piece_x_arr[i - 1] < 98) {
-                    piece_x_arr[i] = piece_x_arr[i - 1] + 98;
+                if (piece_x_arr[i] - piece_x_arr[i - 1] < 118) {
+                    piece_x_arr[i] = piece_x_arr[i - 1] + 118;
                 }
             }
         }
@@ -1455,7 +1800,6 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
             const int pin_x = pin_x_arr[i];
             const int piece_x = piece_x_arr[i];
 
-            // Advance monotone lane indices consistently before culling off-screen items
             int lane_idx = 0;
             if (piece_x >= pin_x) {
                 lane_idx = (right_total - 1) - right_seen;
@@ -1470,47 +1814,52 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
 
             const uint16_t bit = static_cast<uint16_t>(1u << i);
             const bool collected = ((rec.puzzle_mask | state.live_puzzle_mask) & bit) != 0;
-            const PuzzleSlotState pst = collected ? PuzzleSlotState::BankedGold : PuzzleSlotState::Missing;
 
             const bool missed = (!collected && has_live_coord && pt < dk_t);
             const Rgba conn_col = collected ? theme::BananaAmber
                                             : (missed ? theme::BarrelCrimson : theme::TextDim);
+            const int piece_top = piece_cy - piece_sz / 2 - 6;
 
             if (follow_active && piece_x == pin_x) {
-                draw_dashed_line_v(c, pin_x, track_y + 18, piece_cy - 40, 2, 5, 4, conn_col);
+                draw_dashed_line_v(c, pin_x, track_y + 18, piece_top, 2, 5, 4, conn_col);
             } else {
-                const int jog_y = 446 + lane_idx * 14;
+                const int jog_y = track_y + 24 + lane_idx * 13;
                 draw_dashed_line_v(c, pin_x, track_y + 18, jog_y, 2, 5, 4, conn_col);
                 draw_dashed_line_h(c, pin_x, piece_x, jog_y, 2, 5, 4, conn_col);
-                draw_dashed_line_v(c, piece_x, jog_y, piece_cy - 40, 2, 5, 4, conn_col);
+                draw_dashed_line_v(c, piece_x, jog_y, piece_top, 2, 5, 4, conn_col);
             }
             fill_circle(c, static_cast<float>(pin_x), static_cast<float>(track_y + 18), 5.0f, conn_col);
 
-            draw_puzzle_piece(c, piece_x, piece_cy, piece_sz, i + 1, pst, true);
+            draw_puzzle_sprite_or_fallback(c, piece_x, piece_cy, piece_sz, i + 1, collected);
+
             if (show_pct) {
                 char pct_buf[12];
                 std::snprintf(pct_buf, sizeof(pct_buf), "%d%%", pct);
-                draw_text_centered(c, piece_x, 684, pct_buf, 2,
+                draw_font_centered(c, piece_x, 768, pct_buf, FontRole::Body, 25,
                                    collected ? theme::BananaAmber : theme::TextMuted);
             }
         }
     }
 
-    // Live DK Barrel cursor (drawn last on track; percentage is pinned top-left)
+    // Live DK Barrel cursor (menu_barrel_dk centered on track)
     if (has_live_coord) {
         const int dk_px = t_to_x(dk_t);
         const int dk_cy = track_y + 7;
-        fill_circle(c, static_cast<float>(dk_px), static_cast<float>(dk_cy), 24.0f,
-                    Rgba{0xF5, 0xB8, 0x2E, 80});
-        draw_mini_dk_barrel(c, dk_px, dk_cy, 32, 38);
+        fill_circle(c, static_cast<float>(dk_px), static_cast<float>(dk_cy), 30.0f,
+                    Rgba{0xF5, 0xB8, 0x2E, 85});
+        if (const SpriteRgba* brl = get_sprite(SpriteId::MenuBarrelDk)) {
+            blit_sprite_centered_h(c, *brl, dk_px, dk_cy, 54);
+        } else {
+            draw_mini_dk_barrel(c, dk_px, dk_cy, 36, 44);
+        }
     }
 
     if (follow_active) {
         c.clear_clip();
     }
 
-    // Bottom Row: Identical EXIT STATUS & BONUS ROOMS cards from the LEVEL tab (y=746..958, h=212)
-    draw_exit_and_bonus_cards(c, 746, 212, meta, rec, state, ui.settings.show_ta_targets_in_stage);
+    // Bottom Row: Compact EXIT & BONUS ROOMS cards (y=824..960, h=136)
+    draw_exit_and_bonus_cards(c, 824, 136, meta, rec, state, ui.settings.show_ta_targets_in_stage);
 }
 
 void draw_world_map_tab(Canvas& c, const DktfLiveState& state, const DktfUiState& ui) {
@@ -1545,21 +1894,43 @@ void draw_world_map_tab(Canvas& c, const DktfLiveState& state, const DktfUiState
     const bool show_ta = ui.settings.show_ta_targets_in_stage;
     const int pct = std::clamp<int>(state.slot.game_progress, 0, 200);
     const char* stat_titles[4] = {"COMPLETION", "K-O-N-G", "PUZZLE PIECES", "TIME ATTACK"};
+    const SpriteId stat_icons[4] = {
+        SpriteId::CheckmarkMedium,
+        hard_data ? SpriteId::KongHardK : SpriteId::KongNormalK,
+        SpriteId::BonusTallyPuzzle,
+        SpriteId::MedalGold,
+    };
     char stat_vals[4][32];
     std::snprintf(stat_vals[0], 32, "%d%%", pct);
     std::snprintf(stat_vals[1], 32, "%d/%d", total_kong, max_kong);
     std::snprintf(stat_vals[2], 32, "%d/%d", total_puz, max_puz);
     std::snprintf(stat_vals[3], 32, "%d/%zu", total_gold, kStageCount);
 
+    // 1. Single-row Icon + Count Summary Strip (y=88..196, h=108)
     const int stat_count = show_ta ? 4 : 3;
     const int stat_w = show_ta ? 284 : 380;
     const int stat_pitch = show_ta ? 300 : 402;
     for (int i = 0; i < stat_count; ++i) {
         const int sx = 28 + i * stat_pitch;
+        const int cy = 88 + 54;
         draw_driftwood_card(c, sx, 88, stat_w, 108, false);
-        draw_text_centered(c, sx + stat_w / 2, 100, stat_titles[i], 3, theme::TextMuted);
-        draw_barrel_hoop_divider(c, sx + 22, 130, stat_w - 44);
-        draw_text_centered(c, sx + stat_w / 2, 146, stat_vals[i], 5, theme::BananaAmber);
+        const SpriteRgba* icon = get_sprite(stat_icons[i]);
+        if (icon) {
+            const int kIconH = (i == 2) ? 66 : 58;
+            constexpr int kGap = 14;
+            const int icon_w = std::max(1, static_cast<int>(std::lround(static_cast<double>(kIconH) * icon->width / icon->height)));
+            const int max_txt_w = stat_w - 36 - icon_w - kGap;
+            const int px = fit_font_size(FontRole::Display, 42, stat_vals[i], max_txt_w);
+            const int tw = measure_font_w(FontRole::Display, px, stat_vals[i]);
+            const int total_w = icon_w + kGap + tw;
+            const int x0 = sx + (stat_w - total_w) / 2;
+            blit_sprite_centered_h(c, *icon, x0 + icon_w / 2, cy, kIconH);
+            draw_font_left_mid(c, x0 + icon_w + kGap, cy, stat_vals[i], FontRole::Display, px, theme::BananaAmber);
+        } else {
+            draw_font_centered(c, sx + stat_w / 2, 110, stat_titles[i], FontRole::Body, 20, theme::TextMuted, true, stat_w - 24);
+            draw_barrel_hoop_divider(c, sx + 22, 130, stat_w - 44);
+            draw_font_centered(c, sx + stat_w / 2, 162, stat_vals[i], FontRole::Display, 38, theme::BananaAmber, true, stat_w - 24);
+        }
     }
 
     // 2. Left vertical rail: Island Tabs (W1..W7), hidden if locked & show_all_levels_in_world == false
@@ -1595,11 +1966,12 @@ void draw_world_map_tab(Canvas& c, const DktfLiveState& state, const DktfUiState
         char full_label[64];
         std::snprintf(full_label, sizeof(full_label), "%s %s", kWorlds[w].short_code, kWorlds[w].name);
         const int text_x = tx + 16;
-        const int max_w = tw - 32; // 244px -> all 7 names wrap cleanly onto 2 lines at scale 3
-        auto lines = wrap_text_lines(full_label, 3, max_w, 2);
-        const int line_h = 7 * 3;
-        const int gap = 6;
-        const int total_h = static_cast<int>(lines.size()) * line_h +
+        const int max_w = tw - 32;
+        constexpr int kWorldPx = 24;
+        auto lines = wrap_font_lines(full_label, FontRole::Heading, kWorldPx, max_w, 2);
+        const int lh = font_line_h(FontRole::Heading, kWorldPx);
+        const int gap = 4;
+        const int total_h = static_cast<int>(lines.size()) * lh +
                             std::max(0, static_cast<int>(lines.size()) - 1) * gap;
         int cy = ty + (th - total_h) / 2;
         const Rgba name_col = active ? theme::TextPrimary : theme::TextMuted;
@@ -1607,15 +1979,18 @@ void draw_world_map_tab(Canvas& c, const DktfLiveState& state, const DktfUiState
         for (size_t li = 0; li < lines.size(); ++li) {
             const std::string& line = lines[li];
             if (li == 0 && line.size() >= 2 && line[0] == 'W') {
-                draw_text(c, text_x, cy, std::string_view(line).substr(0, 2), 3,
-                          active ? focus_accent : theme::BrassHighlight);
+                const std::string_view code_sv = std::string_view(line).substr(0, 2);
+                draw_font_text(c, text_x, cy, code_sv, FontRole::Heading, kWorldPx,
+                               active ? focus_accent : theme::BrassHighlight);
                 if (line.size() > 2) {
-                    draw_text(c, text_x + 2 * 6 * 3, cy, std::string_view(line).substr(2), 3, name_col);
+                    const int cw = measure_font_w(FontRole::Heading, kWorldPx, code_sv);
+                    draw_font_text(c, text_x + cw, cy, std::string_view(line).substr(2), FontRole::Heading,
+                                   kWorldPx, name_col, true, max_w - cw);
                 }
             } else {
-                draw_text(c, text_x, cy, line, 3, name_col);
+                draw_font_text(c, text_x, cy, line, FontRole::Heading, kWorldPx, name_col, true, max_w);
             }
-            cy += line_h + gap;
+            cy += lh + gap;
         }
     }
 
@@ -1643,16 +2018,15 @@ void draw_world_map_tab(Canvas& c, const DktfLiveState& state, const DktfUiState
     // World Title Header (y=226..294, h=68)
     fill_round_rect(c, 336, 226, 860, 68, 10, theme::TeakPanel);
     stroke_round_rect(c, 336, 226, 860, 68, 10, 2, theme::BronzeBorder);
-    draw_text(c, 356, 242, wmeta.name, 5, theme::TextPrimary);
+    draw_font_left_mid(c, 356, 260, wmeta.name, FontRole::Heading, 36, theme::TextPrimary, true, 550);
 
     char clr_buf[24];
     std::snprintf(clr_buf, sizeof(clr_buf), "%d/%d CLEARED", world_cleared, world_total);
-    fill_round_rect(c, 924, 236, 256, 48, 10,
-                    all_world_cleared ? theme::CanopyEmeraldDark : theme::DriftwoodPanel);
+    fill_round_rect(c, 924, 236, 256, 48, 10, theme::DriftwoodPanel);
     stroke_round_rect(c, 924, 236, 256, 48, 10, 2,
                       all_world_cleared ? theme::CanopyEmerald : theme::BronzeBorder);
-    draw_text_centered(c, 1052, 250, clr_buf, 3,
-                       all_world_cleared ? theme::CanopyEmerald : theme::TextPrimary);
+    draw_font_centered(c, 1052, 260, clr_buf, FontRole::Body, 24,
+                       all_world_cleared ? theme::CanopyEmerald : theme::TextPrimary, true, 236);
 
     // 4. Scrollable Double-Height Two-Line Stage Cards (4 visible rows, Viewport y=308..958)
     constexpr int kVisibleRows = 4;
@@ -1682,19 +2056,29 @@ void draw_world_map_tab(Canvas& c, const DktfLiveState& state, const DktfUiState
         stroke_round_rect(c, card_x, ry, card_w, row_h, 12, is_cur ? 3 : 2,
                           is_cur ? focus_accent : theme::BronzeBorder);
 
-        // ---- Line 1 (Top): Stage code pill + large Stage Title ----
-        fill_round_rect(c, card_x + 16, ry + 16, 128, 44, 8,
-                        rec.cleared ? theme::CanopyEmeraldDark : theme::RecessedStone);
-        stroke_round_rect(c, card_x + 16, ry + 16, 128, 44, 8, 2,
-                          rec.cleared ? theme::CanopyEmerald : theme::BronzeBorder);
-        draw_text_centered(c, card_x + 80, ry + 28, st.code, 3,
-                           rec.cleared ? theme::CanopyEmerald : theme::TextPrimary);
+        // ---- Line 1 (Top): Stage code pill (matching header row style) + Stage Title + 100% Checkmark ----
+        fill_round_rect(c, card_x + 16, ry + 16, 128, 44, 8, theme::BronzeBorder);
+        draw_font_centered(c, card_x + 80, ry + 38, st.code, FontRole::Heading, 24,
+                           theme::BananaAmber, true, 116);
+
+        // Compute 100% stage completion: all KONG (if present), all Puzzles (if present), all Secret Exits (if present)
+        const bool all_kong_st = !st.has_kong_letters || ((rec.kong_mask & 0x0Fu) == 0x0Fu);
+        const uint16_t full_puz_mask = (st.puzzle_pieces > 0)
+                                           ? static_cast<uint16_t>((1u << st.puzzle_pieces) - 1u)
+                                           : 0u;
+        const bool all_puz_st = (st.puzzle_pieces == 0) || ((rec.puzzle_mask & full_puz_mask) == full_puz_mask);
+        const bool all_exit_st = !st.has_secret_exit || rec.secret_exit_found;
+        const bool has_any_collectible = st.has_kong_letters || (st.puzzle_pieces > 0) || st.has_secret_exit;
+        const bool stage_100 = has_any_collectible ? (all_kong_st && all_puz_st && all_exit_st) : rec.cleared;
 
         const Rgba title_col = rec.unlocked ? theme::TextPrimary : theme::TextDim;
-        if (measure_text_w(st.name, 4) <= 616) {
-            draw_text(c, card_x + 160, ry + 24, st.name, 4, title_col);
-        } else {
-            draw_text_wrapped(c, card_x + 160, ry + 12, 616, 52, st.name, 3, title_col, false, 2);
+        draw_font_left_mid(c, card_x + 160, ry + 38, st.name, FontRole::Heading, 30, title_col, true,
+                           stage_100 ? 548 : 610);
+
+        if (stage_100) {
+            if (const SpriteRgba* chk = get_sprite(SpriteId::CheckmarkMedium)) {
+                blit_sprite_centered_h(c, *chk, card_x + card_w - 38, ry + 38, 42);
+            }
         }
 
         // Subtle inner divider between Line 1 and Line 2
@@ -1702,32 +2086,30 @@ void draw_world_map_tab(Canvas& c, const DktfLiveState& state, const DktfUiState
 
         // ---- Line 2 (Bottom): Self-explanatory collectibles & optional timer ----
         const int cy2 = ry + 112;
-        const int kong_x0 = show_ta ? 376 : 384;
-        const int kong_pitch = show_ta ? 44 : 54;
-        const int kong_sz = show_ta ? 38 : 42;
-        const int puz_icon_x = show_ta ? 574 : 664;
-        const int puz_icon_sz = show_ta ? 42 : 46;
-        const int puz_txt_x = show_ta ? 606 : 700;
-        const int exit_x = show_ta ? 704 : 860;
-        const int exit_w = show_ta ? 168 : 236;
+        const int kong_x0 = show_ta ? 378 : 386;
+        const int kong_pitch = show_ta ? 46 : 56;
+        const int kong_sz = show_ta ? 42 : 48;
+        const int puz_icon_x = show_ta ? 580 : 668;
+        const int puz_icon_sz = show_ta ? 52 : 58;
+        const int puz_txt_x = show_ta ? 614 : 706;
+        const int exit_x = show_ta ? 706 : 860;
+        const int exit_w = show_ta ? 166 : 236;
         const int exit_cx = exit_x + exit_w / 2;
 
-        // Col 1: K-O-N-G pips (or aligned "- - - -" blank spacing when stage has no K-O-N-G letters)
+        // Col 1: K-O-N-G sprites (greyed when uncollected, full color when collected)
         if (st.has_kong_letters) {
             const float ma[4] = {-3.0f, 2.0f, -2.0f, 3.0f};
-            const char ml[4] = {'K', 'O', 'N', 'G'};
             for (int k = 0; k < 4; ++k) {
                 const bool has_k = (rec.kong_mask & (1u << k)) != 0;
-                draw_kong_tile(c, kong_x0 + k * kong_pitch, cy2, kong_sz, ml[k], ma[k],
-                               has_k ? KongTileState::BankedNormalGold : KongTileState::Uncollected);
+                draw_kong_sprite_or_fallback(c, kong_x0 + k * kong_pitch, cy2, kong_sz, k, has_k, hard_data, ma[k]);
             }
         } else {
             for (int k = 0; k < 4; ++k) {
-                draw_text_centered(c, kong_x0 + k * kong_pitch, cy2 - 10, "-", 3, theme::TextDim, false);
+                draw_font_centered(c, kong_x0 + k * kong_pitch, cy2, "-", FontRole::Body, 24, theme::TextDim, false);
             }
         }
 
-        // Col 2: Prominent procedural puzzle piece icon + larger scale-4 count
+        // Col 2: pickup_puzzle sprite (always full color) + count
         int pgot = 0;
         for (int p = 0; p < st.puzzle_pieces; ++p) {
             if (rec.puzzle_mask & (1u << p))
@@ -1735,20 +2117,24 @@ void draw_world_map_tab(Canvas& c, const DktfLiveState& state, const DktfUiState
         }
         const bool all_puz = (st.puzzle_pieces > 0 && pgot >= st.puzzle_pieces);
         const bool some_puz = (st.puzzle_pieces > 0 && pgot > 0);
-        draw_puzzle_icon_mini(c, puz_icon_x, cy2, puz_icon_sz,
-                              all_puz ? theme::BananaAmber
-                                      : (some_puz ? theme::DkGoldShadow : theme::RecessedStone),
-                              all_puz ? theme::DkGoldShadow
-                                      : (some_puz ? theme::BananaAmber : theme::BronzeBorder));
+        if (const SpriteRgba* pp = get_sprite(SpriteId::PickupPuzzle)) {
+            blit_sprite_centered_h(c, *pp, puz_icon_x, cy2, puz_icon_sz);
+        } else {
+            draw_puzzle_icon_mini(c, puz_icon_x, cy2, puz_icon_sz,
+                                  all_puz ? theme::BananaAmber
+                                          : (some_puz ? theme::DkGoldShadow : theme::RecessedStone),
+                                  all_puz ? theme::DkGoldShadow
+                                          : (some_puz ? theme::BananaAmber : theme::BronzeBorder));
+        }
         char pbuf[16];
         if (st.puzzle_pieces > 0)
             std::snprintf(pbuf, sizeof(pbuf), "%d/%u", pgot, st.puzzle_pieces);
         else
             std::snprintf(pbuf, sizeof(pbuf), "--");
-        draw_text(c, puz_txt_x, ry + 98, pbuf, 4,
-                  all_puz ? theme::BananaAmber : (st.puzzle_pieces > 0 ? theme::TextPrimary : theme::TextDim));
+        draw_font_left_mid(c, puz_txt_x, cy2, pbuf, FontRole::Display, 30,
+                           all_puz ? theme::BananaAmber : (st.puzzle_pieces > 0 ? theme::TextPrimary : theme::TextDim));
 
-        // Col 3: Explicit "EXIT 1-A" pill (omit "EXIT " when there are 2 exits like "6-A, 6-B")
+        // Col 3: Secret Exit text (no box border/fill; white when not found, gold when found)
         if (st.has_secret_exit) {
             char sbuf[24];
             const bool two_exits = (std::strchr(st.secret_unlocks, ',') != nullptr);
@@ -1756,22 +2142,19 @@ void draw_world_map_tab(Canvas& c, const DktfLiveState& state, const DktfUiState
                 std::snprintf(sbuf, sizeof(sbuf), "%s", st.secret_unlocks);
             else
                 std::snprintf(sbuf, sizeof(sbuf), "EXIT %s", st.secret_unlocks);
-            fill_round_rect(c, exit_x, ry + 92, exit_w, 40, 8,
-                            rec.secret_exit_found ? theme::CanopyEmeraldDark : theme::RecessedStone);
-            stroke_round_rect(c, exit_x, ry + 92, exit_w, 40, 8, 2,
-                              rec.secret_exit_found ? theme::CanopyEmerald : theme::BronzeBorder);
-            draw_text_centered(c, exit_cx, ry + 102, sbuf, 3,
-                               rec.secret_exit_found ? theme::CanopyEmerald : theme::TextMuted);
+            draw_font_centered(c, exit_cx, cy2, sbuf, FontRole::Body, 24,
+                               rec.secret_exit_found ? theme::BananaAmber : theme::TextPrimary, true, exit_w);
         } else {
-            draw_text_centered(c, exit_cx, ry + 105, "--", 2, Rgba{0x4E, 0x47, 0x3F, 255}, false);
+            draw_font_centered(c, exit_cx, cy2, "--", FontRole::Body, 20, Rgba{0x4E, 0x47, 0x3F, 255}, false);
         }
 
-        // Col 4: Time Attack medal ring + best time (only when Show Time Attack Progress is ON)
+        // Col 4: Time Attack medal sprite + best time (only when Show Time Attack Progress is ON)
         if (show_ta) {
-            draw_medal_icon(c, 904, cy2, 16, rec.medal);
+            draw_medal_sprite_or_fallback(c, 904, cy2, 48, rec.medal);
             char tbuf[16];
             format_time_cs(rec.best_time_cs, tbuf, sizeof(tbuf));
-            draw_text(c, 932, ry + 102, tbuf, 3, rec.best_time_cs ? theme::TextPrimary : theme::TextDim);
+            draw_font_left_mid(c, 934, cy2, tbuf, FontRole::Body, 24,
+                               rec.best_time_cs ? theme::TextPrimary : theme::TextDim, true, 178);
         }
     }
     c.clear_clip();
@@ -1816,16 +2199,16 @@ void draw_modal(Canvas& c, const DktfUiState& ui) {
     fill_round_rect(c, 48, 40, 320, 72, 12, is_set ? theme::DriftwoodElevated : theme::TeakPanel);
     stroke_round_rect(c, 48, 40, 320, 72, 12, is_set ? 3 : 2,
                       is_set ? focus_accent : theme::BronzeBorder);
-    draw_text_centered(c, 208, 62, "SETTINGS", 4, is_set ? focus_accent : theme::TextMuted);
+    draw_font_centered(c, 208, 76, "SETTINGS", FontRole::Display, 34, is_set ? focus_accent : theme::TextMuted, true, 290);
 
     fill_round_rect(c, 388, 40, 320, 72, 12, !is_set ? theme::DriftwoodElevated : theme::TeakPanel);
     stroke_round_rect(c, 388, 40, 320, 72, 12, !is_set ? 3 : 2,
                       !is_set ? theme::BarrelCrimson : theme::BronzeBorder);
-    draw_text_centered(c, 548, 62, "CHEATS", 4, !is_set ? theme::BarrelCrimson : theme::TextMuted);
+    draw_font_centered(c, 548, 76, "CHEATS", FontRole::Display, 34, !is_set ? theme::BarrelCrimson : theme::TextMuted, true, 290);
 
     fill_round_rect(c, 1120, 40, 72, 72, 12, theme::TeakPanel);
     stroke_round_rect(c, 1120, 40, 72, 72, 12, 2, theme::BronzeBorder);
-    draw_text_centered(c, 1156, 62, "X", 4, theme::TextPrimary);
+    draw_font_centered(c, 1156, 76, "X", FontRole::Display, 32, theme::TextPrimary);
 
     draw_barrel_hoop_divider(c, 48, 128, 1144);
 
@@ -1835,12 +2218,12 @@ void draw_modal(Canvas& c, const DktfUiState& ui) {
         const int ry = 148 + idx * 148;
         fill_round_rect(c, 48, ry, 1144, 132, 14, theme::TeakPanel);
         stroke_round_rect(c, 48, ry, 1144, 132, 14, 2, theme::BronzeBorder);
-        draw_text(c, 76, ry + 22, title, 4, theme::TextPrimary);
-        draw_text(c, 76, ry + 74, desc, 3, theme::TextMuted);
+        draw_font_left_mid(c, 76, ry + 42, title, FontRole::Heading, 30, theme::TextPrimary, true, 830);
+        draw_font_left_mid(c, 76, ry + 92, desc, FontRole::Body, 24, theme::TextMuted, true, 830);
 
         fill_round_rect(c, 936, ry + 32, 232, 68, 12, pill_bg);
         stroke_round_rect(c, 936, ry + 32, 232, 68, 12, 2, pill_border);
-        draw_text_centered(c, 1052, ry + 56, pill, 3, pill_txt);
+        draw_font_centered(c, 1052, ry + 66, pill, FontRole::Display, 28, pill_txt, true, 208);
     };
 
     if (is_set) {
@@ -1850,19 +2233,13 @@ void draw_modal(Canvas& c, const DktfUiState& ui) {
                  ui.settings.show_all_levels_in_world ? theme::CanopyEmeraldDark : theme::RecessedStone,
                  ui.settings.show_all_levels_in_world ? theme::CanopyEmerald : theme::BronzeBorder,
                  ui.settings.show_all_levels_in_world ? theme::CanopyEmerald : theme::TextMuted);
-        draw_row(1, "Highlight Missing Puzzle Numbers",
-                 "Show slot numbers (#1-#9) on missing pieces",
-                 ui.settings.highlight_missing_puzzle_numbers ? "ON" : "OFF",
-                 ui.settings.highlight_missing_puzzle_numbers ? theme::CanopyEmeraldDark : theme::RecessedStone,
-                 ui.settings.highlight_missing_puzzle_numbers ? theme::CanopyEmerald : theme::BronzeBorder,
-                 ui.settings.highlight_missing_puzzle_numbers ? theme::CanopyEmerald : theme::TextMuted);
-        draw_row(2, "Show Time Attack Progress",
-                 "Show times WORLD, goal times in Level",
+        draw_row(1, "Show Time Attack Progress",
+                 "Shows completed times in World list and shows goal times in level tab",
                  ui.settings.show_ta_targets_in_stage ? "ON" : "OFF",
                  ui.settings.show_ta_targets_in_stage ? theme::CanopyEmeraldDark : theme::RecessedStone,
                  ui.settings.show_ta_targets_in_stage ? theme::CanopyEmerald : theme::BronzeBorder,
                  ui.settings.show_ta_targets_in_stage ? theme::CanopyEmerald : theme::TextMuted);
-        draw_row(3, "Show Tracker Percentages",
+        draw_row(2, "Show Live Tracker Percentages",
                  "Position tracking might be +/- 5%",
                  ui.settings.show_tracker_percentages ? "ON" : "OFF",
                  ui.settings.show_tracker_percentages ? theme::CanopyEmeraldDark : theme::RecessedStone,
@@ -1896,7 +2273,14 @@ void draw_modal(Canvas& c, const DktfUiState& ui) {
 
 } // namespace
 
-void render_full_screen(Canvas& canvas, const DktfLiveState& state, const DktfUiState& ui) {
+void render_full_screen(Canvas& canvas, const DktfLiveState& state, const DktfUiState& ui,
+                        const RomfsAssetBank* assets) {
+    struct AssetsGuard {
+        const RomfsAssetBank* prev;
+        explicit AssetsGuard(const RomfsAssetBank* cur) : prev(g_assets) { g_assets = cur; }
+        ~AssetsGuard() { g_assets = prev; }
+    } guard(assets);
+
     if (canvas.width != theme::CanvasW || canvas.height != theme::CanvasH) {
         canvas.resize(theme::CanvasW, theme::CanvasH);
     }

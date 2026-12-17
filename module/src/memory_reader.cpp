@@ -171,6 +171,7 @@ void MemoryReader::init_mock_state(MockProfile profile) {
 
         // Loadout: Dixie Kong buddy (4/4 hearts), Banana Juice x2
         mock_state_.buddy = BuddyKong::Dixie;
+        mock_state_.bananas = 47;
         mock_state_.hearts = 4;
         mock_state_.max_hearts = 4;
         mock_state_.equipped_item = ShopItem::BananaJuice;
@@ -236,6 +237,7 @@ void MemoryReader::init_mock_state(MockProfile profile) {
         }
 
         mock_state_.buddy = BuddyKong::Cranky;
+        mock_state_.bananas = 88;
         mock_state_.hearts = 4;
         mock_state_.max_hearts = 4;
         mock_state_.equipped_item = ShopItem::Squawks;
@@ -824,6 +826,9 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
             return v;
         };
 
+        out_state.bananas = out_state.on_world_map
+                                ? 0
+                                : static_cast<uint8_t>(std::clamp<int32_t>(rd_i32(RudeEngineOffsets::kBananasOffset), 0, 99));
         slot.banana_coins = static_cast<uint16_t>(std::clamp<int32_t>(rd_i32(RudeEngineOffsets::kBananaCoinsOffset), 0, 999));
         slot.red_balloons = static_cast<uint8_t>(std::clamp<int32_t>(rd_i32(RudeEngineOffsets::kRedBalloonsOffset), 0, 99));
 

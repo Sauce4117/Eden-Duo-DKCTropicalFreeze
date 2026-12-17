@@ -17,7 +17,7 @@ MANIFEST_PATH = DUALSCREEN_DIR / "manifest.json"
 
 TITLE_ID = "0100C1F0051B6000"
 PKG_NAME = "TropicalFreeze"
-VERSION = "0.5.0"
+VERSION = "0.6.4"
 MIN_RUNTIME = 18
 BUILD_ID_UPDATE_64 = "F48BD40D89B529C114F17C7909FE6AA400000000000000000000000000000000"
 BUILD_ID_BASE_64   = "0E7A480A50A0D3DDD935510E153D4D0C00000000000000000000000000000000"
@@ -67,7 +67,6 @@ def build_manifest(pkg_meta: dict[str, Any]) -> dict[str, Any]:
         "modal_row_3": {"kind": "module", "action": "modal_row_3", "argument": 0},
         "modal_row_4": {"kind": "module", "action": "modal_row_4", "argument": 0},
         "modal_row_5": {"kind": "module", "action": "modal_row_5", "argument": 0},
-        "toggle_puzzle_numbers": {"kind": "module", "action": "toggle_puzzle_numbers", "argument": 0},
         "toggle_ta_targets": {"kind": "module", "action": "toggle_ta_targets", "argument": 0},
         "toggle_tracker_percentages": {"kind": "module", "action": "toggle_tracker_percentages", "argument": 0},
         "toggle_show_all_levels": {"kind": "module", "action": "toggle_show_all_levels", "argument": 0},

@@ -3,6 +3,7 @@
 
 #include "dktf_save_format.h"
 #include "dktf_theme.h"
+#include "romfs_assets.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -55,8 +56,9 @@ enum class PuzzleSlotState : uint8_t {
     BankedGold = 2,
 };
 
-// Full 1240x1080 dual-screen canvas renderer (used by Windows Visual QA host).
-void render_full_screen(Canvas& canvas, const DktfLiveState& state, const DktfUiState& ui);
+// Full 1240x1080 dual-screen canvas renderer (used by Windows Visual QA host & Eden Duo).
+void render_full_screen(Canvas& canvas, const DktfLiveState& state, const DktfUiState& ui,
+                        const RomfsAssetBank* assets = nullptr);
 
 // Individual module:dktf:ui/... procedural RGBA8 icon/asset renderer for Eden Duo manifest.
 bool render_module_image(std::string_view key, Canvas& out);

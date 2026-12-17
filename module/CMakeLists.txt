@@ -28,6 +28,8 @@ add_library(dsmod-dktf SHARED
     src/memory_reader.h
     src/ui_renderer.cpp
     src/ui_renderer.h
+    src/romfs_assets.cpp
+    src/romfs_assets.h
     src/dktf_theme.h
     src/dktf_indices.h
     src/dktf_save_format.h
@@ -78,6 +80,7 @@ if(WIN32 AND NOT ANDROID)
         src/qa_host.cpp
         src/memory_reader.cpp
         src/ui_renderer.cpp
+        src/romfs_assets.cpp
     )
     target_compile_features(dktf_qa_host PRIVATE cxx_std_20)
     target_include_directories(dktf_qa_host PRIVATE

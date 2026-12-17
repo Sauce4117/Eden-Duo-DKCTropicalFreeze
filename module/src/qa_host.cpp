@@ -22,6 +22,7 @@ struct HostState {
     std::string last_stage_code;
     std::string last_stage_name;
     std::string last_canvas_src;
+    std::filesystem::path romfs_root;
     int64_t coins = 0;
     int64_t balloons = 0;
 };
@@ -54,7 +55,48 @@ void host_pub_text(void* ud, const char* name, const char* val) {
 void host_pub_addr(void*, const char*, uint64_t) {}
 void host_pub_map(void*, const EdenDsmodMapFrame*) {}
 void host_end_out(void*) {}
-size_t host_read_romfs(void*, const char*, uint64_t, void*, size_t) { return 0; }
+size_t host_read_romfs(void* ud, const char* path, uint64_t offset, void* output, size_t size) {
+    auto* hs = static_cast<HostState*>(ud);
+    if (!hs || !path || !output || size == 0 || hs->romfs_root.empty())
+        return 0;
+    const auto full = hs->romfs_root / path;
+    std::ifstream in(full, std::ios::binary);
+    if (!in)
+        return 0;
+    in.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+    if (!in)
+        return 0;
+    in.read(static_cast<char*>(output), static_cast<std::streamsize>(size));
+    return static_cast<size_t>(in.gcount());
+}
+
+EdenDsmodBool host_decode_astc(void*, uint32_t width, uint32_t height, uint32_t bw, uint32_t bh,
+                               const uint8_t* input, size_t input_size, uint8_t* output,
+                               size_t output_size) {
+    if (!input || !output || width == 0 || height == 0 || output_size != static_cast<size_t>(width) * height * 4u)
+        return EDEN_DSMOD_FALSE;
+    const auto tmp_dir = std::filesystem::temp_directory_path();
+    const auto in_p = tmp_dir / "dktf_qa_astc_in.bin";
+    const auto out_p = tmp_dir / "dktf_qa_astc_out.bin";
+    {
+        std::ofstream f(in_p, std::ios::binary | std::ios::trunc);
+        if (!f) return EDEN_DSMOD_FALSE;
+        f.write(reinterpret_cast<const char*>(input), static_cast<std::streamsize>(input_size));
+    }
+    char cmd[1024];
+    std::snprintf(
+        cmd, sizeof(cmd),
+        "python -c \"import texture2ddecoder; d=open(r'%s','rb').read(); "
+        "b=bytearray(texture2ddecoder.decode_astc(d,%u,%u,%u,%u)); "
+        "b[0::4],b[2::4]=b[2::4],b[0::4]; open(r'%s','wb').write(b)\"",
+        in_p.string().c_str(), width, height, bw, bh, out_p.string().c_str());
+    if (std::system(cmd) != 0)
+        return EDEN_DSMOD_FALSE;
+    std::ifstream f(out_p, std::ios::binary);
+    if (!f) return EDEN_DSMOD_FALSE;
+    f.read(reinterpret_cast<char*>(output), static_cast<std::streamsize>(output_size));
+    return (static_cast<size_t>(f.gcount()) == output_size) ? EDEN_DSMOD_TRUE : EDEN_DSMOD_FALSE;
+}
 int64_t host_get_i64(void*, const char*, int64_t fb) { return fb; }
 double host_get_f64(void*, const char*, double fb) { return fb; }
 const char* host_get_text(void*, const char*) { return nullptr; }
@@ -129,6 +171,16 @@ int main(int argc, char** argv) {
     }
 
     HostState hs{};
+    // Auto-detect local/romfs_dump/romfs for live RomFS asset & font extraction in Visual QA
+    for (const auto& cand : {std::filesystem::path("local/romfs_dump/romfs"),
+                             std::filesystem::path("../local/romfs_dump/romfs"),
+                             std::filesystem::path("../../local/romfs_dump/romfs")}) {
+        if (std::filesystem::exists(cand / "UI" / "UIPak.pak")) {
+            hs.romfs_root = std::filesystem::absolute(cand);
+            std::printf("[QA] RomFS root: %s\n", hs.romfs_root.string().c_str());
+            break;
+        }
+    }
     EdenDsmodHostApi host{};
     host.abi_version = EDEN_DSMOD_MODULE_ABI_VERSION;
     host.struct_size = sizeof(EdenDsmodHostApi);
@@ -166,6 +218,8 @@ int main(int argc, char** argv) {
     host_ext.version = EDEN_DSMOD_EXT_VERSION;
     host_ext.struct_size = sizeof(EdenDsmodHostExtensions);
     host_ext.abi_hash = EDEN_DSMOD_EXT_HASH;
+    host_ext.userdata = &hs;
+    host_ext.decode_astc = &host_decode_astc;
     ext->configure(inst, &host_ext);
 
     auto snap = [&](const char* name) {

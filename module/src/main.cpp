@@ -8,6 +8,7 @@
 #include "dktf_stage_coords.h"
 #include "dktf_theme.h"
 #include "memory_reader.h"
+#include "romfs_assets.h"
 #include "ui_renderer.h"
 
 #include <algorithm>
@@ -27,6 +28,7 @@ constexpr u64 kTitleId = UINT64_C(0x0100C1F0051B6000);
 struct ModuleInstance {
     std::mutex mutex;
     dktf::MemoryReader reader;
+    dktf::RomfsAssetBank assets;
     dktf::DktfLiveState live_state{};
     dktf::DktfUiState ui_state{};
     EdenDsmodHostExtensions host_ext{};
@@ -61,6 +63,7 @@ uint64_t compute_visual_hash(const dktf::DktfLiveState& s, const dktf::DktfUiSta
         const int32_t q_coord = s.has_live_dk_coord ? static_cast<int32_t>(std::lround(s.dk_world_coord * 2.0f)) : 0;
         hash_pod(h, q_coord);
         hash_pod(h, s.buddy);
+        hash_pod(h, s.bananas);
         hash_pod(h, s.hearts);
         hash_pod(h, s.max_hearts);
         hash_pod(h, s.equipped_item);
@@ -99,7 +102,6 @@ uint64_t compute_visual_hash(const dktf::DktfLiveState& s, const dktf::DktfUiSta
         hash_pod(h, q_cam);
     }
     hash_pod(h, u.world_map_scroll);
-    hash_pod(h, u.settings.highlight_missing_puzzle_numbers);
     hash_pod(h, u.settings.show_ta_targets_in_stage);
     hash_pod(h, u.settings.show_tracker_percentages);
     hash_pod(h, u.settings.view_layer);
@@ -451,14 +453,10 @@ EdenDsmodBool OnAction(void* instance, const char* action, int64_t argument) {
                 inst->ui_state.world_map_scroll = 0;
                 return EDEN_DSMOD_TRUE;
             case 1:
-                inst->ui_state.settings.highlight_missing_puzzle_numbers =
-                    !inst->ui_state.settings.highlight_missing_puzzle_numbers;
-                return EDEN_DSMOD_TRUE;
-            case 2:
                 inst->ui_state.settings.show_ta_targets_in_stage =
                     !inst->ui_state.settings.show_ta_targets_in_stage;
                 return EDEN_DSMOD_TRUE;
-            case 3:
+            case 2:
                 inst->ui_state.settings.show_tracker_percentages =
                     !inst->ui_state.settings.show_tracker_percentages;
                 return EDEN_DSMOD_TRUE;
@@ -476,11 +474,6 @@ EdenDsmodBool OnAction(void* instance, const char* action, int64_t argument) {
             default: return EDEN_DSMOD_FALSE;
             }
         }
-    }
-    if (act == "toggle_puzzle_numbers") {
-        inst->ui_state.settings.highlight_missing_puzzle_numbers =
-            !inst->ui_state.settings.highlight_missing_puzzle_numbers;
-        return EDEN_DSMOD_TRUE;
     }
     if (act == "toggle_ta_targets") {
         inst->ui_state.settings.show_ta_targets_in_stage =
@@ -556,7 +549,6 @@ EdenDsmodBool OnAction(void* instance, const char* action, int64_t argument) {
 
 EdenDsmodBool LoadImage(void* instance, const EdenDsmodHostApi* host, const char* key,
                         void* receiver, EdenDsmodImageSink sink) {
-    (void)host;
     if (!instance || !key || !sink)
         return EDEN_DSMOD_FALSE;
 
@@ -567,12 +559,17 @@ EdenDsmodBool LoadImage(void* instance, const EdenDsmodHostApi* host, const char
         auto* inst = static_cast<ModuleInstance*>(instance);
         dktf::DktfLiveState state_copy;
         dktf::DktfUiState ui_copy;
+        EdenDsmodHostExtensions ext_copy{};
+        bool has_ext = false;
         {
             std::lock_guard<std::mutex> lock(inst->mutex);
             state_copy = inst->live_state;
             ui_copy = inst->ui_state;
+            ext_copy = inst->host_ext;
+            has_ext = inst->has_host_ext;
         }
-        dktf::ui::render_full_screen(canvas, state_copy, ui_copy);
+        inst->assets.ensure_loaded(host, has_ext ? &ext_copy : nullptr);
+        dktf::ui::render_full_screen(canvas, state_copy, ui_copy, &inst->assets);
         sink(receiver, static_cast<uint32_t>(canvas.width), static_cast<uint32_t>(canvas.height),
              canvas.rgba.data(), canvas.rgba.size());
         return EDEN_DSMOD_TRUE;
