@@ -227,9 +227,10 @@ int main(int argc, char** argv) {
     ext->on_action(inst, "modal_tab_cheats", 0);
     snap("qa_save_a_cheats");
 
-    // 3. save_b (200% Hard Mode save)
+    // 3. save_b (200% Hard Mode save) — toggle Time Attack Progress & Tracker Percentages ON to verify both modes
     ext->on_action(inst, "qa_set_mock", 3);
     ext->on_action(inst, "toggle_ta_targets", 0);
+    ext->on_action(inst, "toggle_tracker_percentages", 0);
     snap("qa_save_b_stage");
 
     ext->on_action(inst, "open_live_tracker", 0);

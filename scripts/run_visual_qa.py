@@ -25,11 +25,11 @@ QA_OUTPUT = REPO_ROOT / "qa_output"
 SAVE_200PCT = REPO_ROOT / "local" / "saves" / "base" / "200pct" / "save.bin"
 TITLE_ID = "0100C1F0051B6000"
 PACKAGE_SRC = REPO_ROOT / "package"
-MOD_INSTALL_DIR = REPO_ROOT / "local" / "eden" / "user" / "load" / TITLE_ID / "TropicalFreeze-0.4.0"
+MOD_INSTALL_DIR = REPO_ROOT / "local" / "eden" / "user" / "load" / TITLE_ID / "TropicalFreeze-0.5.0"
 
 
 def sync_package() -> Path:
-    """Copy package/ into local/eden/user/load/0100C1F0051B6000/TropicalFreeze-0.4.0/ and stage QA DLL."""
+    """Copy package/ into local/eden/user/load/0100C1F0051B6000/TropicalFreeze-0.5.0/ and stage QA DLL."""
     load_parent = MOD_INSTALL_DIR.parent
     if load_parent.is_dir():
         for old_dir in load_parent.glob("TropicalFreeze-*"):

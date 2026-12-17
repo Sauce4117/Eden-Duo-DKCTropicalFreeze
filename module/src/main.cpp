@@ -101,6 +101,7 @@ uint64_t compute_visual_hash(const dktf::DktfLiveState& s, const dktf::DktfUiSta
     hash_pod(h, u.world_map_scroll);
     hash_pod(h, u.settings.highlight_missing_puzzle_numbers);
     hash_pod(h, u.settings.show_ta_targets_in_stage);
+    hash_pod(h, u.settings.show_tracker_percentages);
     hash_pod(h, u.settings.view_layer);
     hash_pod(h, u.settings.show_all_levels_in_world);
     hash_pod(h, u.cheats.infinite_hearts);
@@ -457,6 +458,10 @@ EdenDsmodBool OnAction(void* instance, const char* action, int64_t argument) {
                 inst->ui_state.settings.show_ta_targets_in_stage =
                     !inst->ui_state.settings.show_ta_targets_in_stage;
                 return EDEN_DSMOD_TRUE;
+            case 3:
+                inst->ui_state.settings.show_tracker_percentages =
+                    !inst->ui_state.settings.show_tracker_percentages;
+                return EDEN_DSMOD_TRUE;
             default:
                 return EDEN_DSMOD_FALSE;
             }
@@ -480,6 +485,11 @@ EdenDsmodBool OnAction(void* instance, const char* action, int64_t argument) {
     if (act == "toggle_ta_targets") {
         inst->ui_state.settings.show_ta_targets_in_stage =
             !inst->ui_state.settings.show_ta_targets_in_stage;
+        return EDEN_DSMOD_TRUE;
+    }
+    if (act == "toggle_tracker_percentages") {
+        inst->ui_state.settings.show_tracker_percentages =
+            !inst->ui_state.settings.show_tracker_percentages;
         return EDEN_DSMOD_TRUE;
     }
     if (act == "toggle_show_all_levels") {

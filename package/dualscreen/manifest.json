@@ -114,6 +114,11 @@
       "action": "toggle_ta_targets",
       "argument": 0
     },
+    "toggle_tracker_percentages": {
+      "kind": "module",
+      "action": "toggle_tracker_percentages",
+      "argument": 0
+    },
     "toggle_show_all_levels": {
       "kind": "module",
       "action": "toggle_show_all_levels",
@@ -659,7 +664,7 @@
     "libraries": {
       "android-arm64-v8a": {
         "path": "modules/android-arm64-v8a/0100C1F0051B6000.so",
-        "sha256": "e8d4c0f33bb78278fe24ef76ccb13721ac1b55022eb16e47be75d9de9f363b79"
+        "sha256": "ed746565f245b4eae3985e695b6c141f682ed34dee712c81e0b3ee81af172124"
       }
     }
   }

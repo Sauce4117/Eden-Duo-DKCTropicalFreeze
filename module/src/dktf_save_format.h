@@ -134,7 +134,8 @@ struct DktfLiveState {
 
 struct DktfSettings {
     bool highlight_missing_puzzle_numbers = true; // default On
-    bool show_ta_targets_in_stage = false;        // default Off
+    bool show_ta_targets_in_stage = false;        // default Off (controls Time Attack Progress in World & Level)
+    bool show_tracker_percentages = false;        // default Off (controls percentages on Live Progress Tracker)
     SaveModeLayer view_layer = SaveModeLayer::NormalMode;
     bool show_all_levels_in_world = true;         // default SHOW
 };
