@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Package the TropicalFreeze v0.6.4 Eden Duo companion (.dsmod.zip) offline,
+    Package the TropicalFreeze v0.6.7 Eden Duo companion (.dsmod.zip) offline,
     and optionally deploy over ADB when an Android device is attached.
 #>
 [CmdletBinding()]
@@ -14,7 +14,7 @@ $ErrorActionPreference = "Stop"
 $RepoRoot    = Split-Path -Parent $PSScriptRoot
 $TitleId     = "0100C1F0051B6000"
 $PkgName     = "TropicalFreeze"
-$Version     = "0.6.4"
+$Version     = "0.6.7"
 $ArchiveName = "$TitleId-$PkgName-$Version.dsmod.zip"
 
 $PackageDir   = Join-Path $RepoRoot "package"

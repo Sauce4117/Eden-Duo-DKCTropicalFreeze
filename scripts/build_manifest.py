@@ -17,7 +17,7 @@ MANIFEST_PATH = DUALSCREEN_DIR / "manifest.json"
 
 TITLE_ID = "0100C1F0051B6000"
 PKG_NAME = "TropicalFreeze"
-VERSION = "0.6.4"
+VERSION = "0.6.7"
 MIN_RUNTIME = 18
 BUILD_ID_UPDATE_64 = "F48BD40D89B529C114F17C7909FE6AA400000000000000000000000000000000"
 BUILD_ID_BASE_64   = "0E7A480A50A0D3DDD935510E153D4D0C00000000000000000000000000000000"
@@ -105,9 +105,9 @@ def build_manifest(pkg_meta: dict[str, Any]) -> dict[str, Any]:
                     },
                     {"type": "button", "id": "btn_open_modal", "rect": [1108, 1002, 104, 64], "on_tap": "open_modal", "hide_bind": "mod.modal_open", "hide_eq": 1, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
                     {"type": "button", "id": "btn_open_live_tracker", "rect": [28, 874, 1184, 102], "on_tap": "open_live_tracker", "hide_bind": "mod.active_tab", "hide_eq": 1, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
-                    {"type": "button", "id": "btn_close_live_tracker_x", "rect": [1144, 90, 56, 56], "on_tap": "close_live_tracker", "hide_bind": "mod.show_live_tracker", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
-                    {"type": "button", "id": "btn_tracker_mode_fit", "rect": [956, 166, 122, 52], "on_tap": "tracker_mode_fit", "hide_bind": "mod.show_live_tracker", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
-                    {"type": "button", "id": "btn_tracker_mode_follow", "rect": [1078, 166, 122, 52], "on_tap": "tracker_mode_follow", "hide_bind": "mod.show_live_tracker", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
+                    {"type": "button", "id": "btn_close_live_tracker_x", "rect": [1138, 98, 62, 62], "on_tap": "close_live_tracker", "hide_bind": "mod.show_live_tracker", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
+                    {"type": "button", "id": "btn_tracker_mode_fit", "rect": [824, 98, 140, 62], "on_tap": "tracker_mode_fit", "hide_bind": "mod.show_live_tracker", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
+                    {"type": "button", "id": "btn_tracker_mode_follow", "rect": [964, 98, 140, 62], "on_tap": "tracker_mode_follow", "hide_bind": "mod.show_live_tracker", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
                     {"type": "button", "id": "btn_world_stage_swipe", "rect": [332, 306, 796, 654], "on_tap": "noop", "on_swipe_up": "world_map_scroll_down", "on_swipe_down": "world_map_scroll_up", "swipe_px": 36, "hide_bind": "mod.active_tab", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
                     {"type": "button", "id": "btn_select_world_1", "rect": [28, 212, 276, 102], "on_tap": "select_world_1", "hide_bind": "mod.active_tab", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},
                     {"type": "button", "id": "btn_select_world_2", "rect": [28, 322, 276, 102], "on_tap": "select_world_2", "hide_bind": "mod.active_tab", "hide_eq": 0, "text": "", "frame": 0, "bg": "#00000000", "color": "#00000000"},

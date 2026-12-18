@@ -161,6 +161,7 @@ void MemoryReader::init_mock_state(MockProfile profile) {
         // Puzzle Pieces: #1, #3 banked; #4, #6 newly collected live; #2, #5, #7 missing
         mock_state_.live_puzzle_mask = (1u << 3) | (1u << 5); // bits 3 (#4) and 5 (#6)
         mock_state_.live_bonus_cleared = 1;
+        mock_state_.live_bonus_mask = 0x01;
         mock_state_.live_secret_exit_triggered = false;
         {
             const int sidx = mock_state_.active_stage_idx;
@@ -609,6 +610,8 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
         in_bonus_room_ = false;
         bonus_dwell_frames_ = 0;
         live_bonus_cleared_ = 0;
+        live_bonus_mask_ = 0;
+        active_bonus_idx_ = -1;
         stage_entry_puzzle_mask_ = 0;
         last_inbounds_t_ = 0.0f;
         last_selected_world_ = 1;
@@ -910,6 +913,8 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
         in_bonus_room_ = false;
         bonus_dwell_frames_ = 0;
         live_bonus_cleared_ = 0;
+        live_bonus_mask_ = 0;
+        active_bonus_idx_ = -1;
         stage_entry_puzzle_mask_ = 0;
         out_state.live_puzzle_mask = 0;
     } else {
@@ -951,6 +956,8 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
             in_bonus_room_ = false;
             bonus_dwell_frames_ = 0;
             live_bonus_cleared_ = 0;
+            live_bonus_mask_ = 0;
+            active_bonus_idx_ = -1;
             last_inbounds_t_ = 0.0f;
         }
         const uint16_t banked_mask = static_cast<uint16_t>(active_puz_mask & stage_entry_puzzle_mask_);
@@ -1002,17 +1009,24 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
                         if (bonus_dwell_frames_ >= 8)
                             in_bonus_room_ = true;
                     } else {
-                        if (in_bonus_room_ && live_bonus_cleared_ < kStages[st_idx].bonus_rooms) {
-                            ++live_bonus_cleared_;
+                        if (in_bonus_room_) {
+                            if (active_bonus_idx_ >= 0 && active_bonus_idx_ < 3) {
+                                live_bonus_mask_ |= static_cast<uint8_t>(1u << active_bonus_idx_);
+                                live_bonus_cleared_ = static_cast<uint8_t>(
+                                    std::min<int>(popcount_u32(live_bonus_mask_), kStages[st_idx].bonus_rooms));
+                            } else if (live_bonus_cleared_ < kStages[st_idx].bonus_rooms) {
+                                ++live_bonus_cleared_;
+                            }
                         }
                         in_bonus_room_ = false;
                         bonus_dwell_frames_ = 0;
+                        active_bonus_idx_ = -1;
                     }
                     out_state.in_bonus_room = in_bonus_room_;
-                    if (!in_bonus_room_) {
+                    if (!in_bonus_box && !in_bonus_room_) {
                         last_inbounds_t_ = std::clamp(raw_t, 0.0f, 1.0f);
                         out_state.active_bonus_idx = -1;
-                    } else {
+                    } else if (in_bonus_room_) {
                         float snap_t = last_inbounds_t_;
                         int8_t best_bi = -1;
                         if (sc.bonus_count > 0) {
@@ -1028,11 +1042,13 @@ bool MemoryReader::poll_live_memory(const EdenDsmodHostApi* host, DktfLiveState&
                                 snap_t = sc.bonus_t[best_bi];
                             }
                         }
+                        active_bonus_idx_ = best_bi;
                         out_state.active_bonus_idx = best_bi;
                         out_state.dk_world_coord = sc.start_coord + snap_t * span;
                     }
                 }
                 out_state.live_bonus_cleared = live_bonus_cleared_;
+                out_state.live_bonus_mask = live_bonus_mask_;
             }
         }
     }

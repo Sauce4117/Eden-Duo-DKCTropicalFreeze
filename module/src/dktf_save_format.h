@@ -115,6 +115,7 @@ struct DktfLiveState {
     uint8_t live_kong_mask = 0;       // bits 0..3 = K, O, N, G grabbed in current run
     uint16_t live_puzzle_mask = 0;    // bits 0..8 = Puzzle Pieces grabbed in current run
     uint8_t live_bonus_cleared = 0;
+    uint8_t live_bonus_mask = 0;      // bits 0..2 = B1..B3 cleared in current run
     bool live_secret_exit_triggered = false;
     float dk_world_coord = 0.0f;      // Live DK X (or Y on vertical stages) world coordinate
     bool has_live_dk_coord = false;   // True when live/mock DK position is active
@@ -136,6 +137,7 @@ struct DktfLiveState {
 struct DktfSettings {
     bool show_ta_targets_in_stage = false;        // default Off (controls Time Attack Progress in World & Level)
     bool show_tracker_percentages = false;        // default Off (controls percentages on Live Progress Tracker)
+    bool direct_tracker_lines = true;             // default DIRECT (direct straight lines vs dogleg orthogonal)
     SaveModeLayer view_layer = SaveModeLayer::NormalMode;
     bool show_all_levels_in_world = true;         // default SHOW
 };

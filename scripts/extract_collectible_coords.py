@@ -375,23 +375,23 @@ def extract_stage_coords(pak_name: str, room: bytes, puz_uids: list[bytes]) -> d
                 bonus_t_raw.append(t_clamped)
     bonus_t_raw.sort()
 
-    # Secret Exit portal coordinate: prefer in-level Portal_FX (0.05..0.98), else secondary SlotMachineOnly
+    # Secret Exit portal coordinate: prefer in-level Portal_FX (0.05..1.25), else secondary SlotMachineOnly
     secret_t = 0.0
     goal_axis = goal_xyz[1] if use_y_axis else goal_xyz[0]
     for pt in portal_pts:
         ax = pt[1] if use_y_axis else pt[0]
         if abs(dx) >= 50.0 or use_y_axis:
             cand = ((ax - (start_xyz[1] if use_y_axis else start_xyz[0])) / (dy if use_y_axis else dx))
-            if 0.05 <= cand <= 0.98:
-                secret_t = cand
+            if 0.05 <= cand <= 1.25:
+                secret_t = min(0.98, cand)
                 break
     if secret_t <= 0.01:
         for pt in slot_pts:
             ax = pt[1] if use_y_axis else pt[0]
             if abs(ax - goal_axis) > 10.0:
                 cand = norm_coord(pt, -1.0)
-                if 0.05 <= cand <= 0.97:
-                    secret_t = cand
+                if 0.05 <= cand <= 1.25:
+                    secret_t = min(0.98, cand)
                     break
 
     # Pair each puzzle piece's normalized t with its UUID, linking Bonus Room pieces to bonus_t_raw!

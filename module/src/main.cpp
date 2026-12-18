@@ -34,8 +34,11 @@ struct ModuleInstance {
     EdenDsmodHostExtensions host_ext{};
     bool has_host_ext = false;
     const EdenDsmodHostApi* last_host = nullptr;
-    uint64_t last_visual_hash = 0;
+    uint64_t last_non_coord_hash = 0;
+    uint64_t last_coord_hash = 0;
     uint64_t canvas_rev = 0;
+    uint64_t sample_tick = 0;
+    uint64_t last_coord_rev_tick = 0;
     bool has_visual_hash = false;
 };
 
@@ -46,7 +49,7 @@ void hash_pod(uint64_t& h, const T& v) {
     h = dsmod_sdk::Fnv1a64(bytes, sizeof(T), h);
 }
 
-uint64_t compute_visual_hash(const dktf::DktfLiveState& s, const dktf::DktfUiState& u) {
+uint64_t compute_non_coord_hash(const dktf::DktfLiveState& s, const dktf::DktfUiState& u) {
     uint64_t h = dsmod_sdk::Fnv1a64Basis;
     hash_pod(h, s.in_save_slot);
     if (s.in_save_slot) {
@@ -56,12 +59,11 @@ uint64_t compute_visual_hash(const dktf::DktfLiveState& s, const dktf::DktfUiSta
         hash_pod(h, s.live_kong_mask);
         hash_pod(h, s.live_puzzle_mask);
         hash_pod(h, s.live_bonus_cleared);
+        hash_pod(h, s.live_bonus_mask);
         hash_pod(h, s.live_secret_exit_triggered);
         hash_pod(h, s.has_live_dk_coord);
         hash_pod(h, s.in_bonus_room);
         hash_pod(h, s.active_bonus_idx);
-        const int32_t q_coord = s.has_live_dk_coord ? static_cast<int32_t>(std::lround(s.dk_world_coord * 2.0f)) : 0;
-        hash_pod(h, q_coord);
         hash_pod(h, s.buddy);
         hash_pod(h, s.bananas);
         hash_pod(h, s.hearts);
@@ -97,13 +99,10 @@ uint64_t compute_visual_hash(const dktf::DktfLiveState& s, const dktf::DktfUiSta
     hash_pod(h, u.modal_tab);
     hash_pod(h, u.show_live_tracker_overlay);
     hash_pod(h, u.tracker_view_mode);
-    if (u.show_live_tracker_overlay && u.tracker_view_mode == dktf::TrackerViewMode::Follow && u.has_tracker_cam_t) {
-        const int32_t q_cam = static_cast<int32_t>(std::lround(u.tracker_cam_t * 250.0f));
-        hash_pod(h, q_cam);
-    }
     hash_pod(h, u.world_map_scroll);
     hash_pod(h, u.settings.show_ta_targets_in_stage);
     hash_pod(h, u.settings.show_tracker_percentages);
+    hash_pod(h, u.settings.direct_tracker_lines);
     hash_pod(h, u.settings.view_layer);
     hash_pod(h, u.settings.show_all_levels_in_world);
     hash_pod(h, u.cheats.infinite_hearts);
@@ -115,17 +114,45 @@ uint64_t compute_visual_hash(const dktf::DktfLiveState& s, const dktf::DktfUiSta
     return h;
 }
 
-void publish_state(const EdenDsmodHostApi* host, ModuleInstance& inst) {
+uint64_t compute_coord_hash(const dktf::DktfLiveState& s, const dktf::DktfUiState& u) {
+    // Only re-render for live DK movement when the Live Progress overlay is actually open.
+    if (!s.in_save_slot || !u.show_live_tracker_overlay || !s.has_live_dk_coord)
+        return 0;
+    uint64_t h = dsmod_sdk::Fnv1a64Basis;
+    int32_t q_coord = 0;
+    if (s.active_stage_idx >= 0 && s.active_stage_idx < static_cast<int>(dktf::kStageCount)) {
+        const auto& coords = dktf::kStageCoords[s.active_stage_idx];
+        const float span = coords.goal_coord - coords.start_coord;
+        if (std::abs(span) > 1.0f) {
+            const float norm_t = std::clamp((s.dk_world_coord - coords.start_coord) / span, 0.0f, 1.0f);
+            q_coord = static_cast<int32_t>(std::lround(norm_t * 250.0f));
+        }
+    }
+    hash_pod(h, q_coord);
+    if (u.tracker_view_mode == dktf::TrackerViewMode::Follow && u.has_tracker_cam_t) {
+        const int32_t q_cam = static_cast<int32_t>(std::lround(u.tracker_cam_t * 250.0f));
+        hash_pod(h, q_cam);
+    }
+    return h;
+}
+
+void publish_state(const EdenDsmodHostApi* host, ModuleInstance& inst, bool force_immediate = false) {
     if (!host || !host->publish_i64 || !host->publish_text)
         return;
 
     const auto& s = inst.live_state;
     const auto& u = inst.ui_state;
 
-    const uint64_t vis_hash = compute_visual_hash(s, u);
-    if (!inst.has_visual_hash || vis_hash != inst.last_visual_hash) {
+    const uint64_t non_coord_hash = compute_non_coord_hash(s, u);
+    const uint64_t coord_hash = compute_coord_hash(s, u);
+    const bool non_coord_changed = !inst.has_visual_hash || (non_coord_hash != inst.last_non_coord_hash);
+    const bool coord_changed = inst.has_visual_hash && (coord_hash != inst.last_coord_hash);
+    const bool coord_due = force_immediate || (inst.sample_tick - inst.last_coord_rev_tick >= 6ULL);
+    if (non_coord_changed || (coord_changed && coord_due)) {
         inst.has_visual_hash = true;
-        inst.last_visual_hash = vis_hash;
+        inst.last_non_coord_hash = non_coord_hash;
+        inst.last_coord_hash = coord_hash;
+        inst.last_coord_rev_tick = inst.sample_tick;
         ++inst.canvas_rev;
     }
     char canvas_key[64];
@@ -218,6 +245,7 @@ void Sample(void* instance, const EdenDsmodHostApi* host) {
     auto* inst = static_cast<ModuleInstance*>(instance);
     std::lock_guard<std::mutex> lock(inst->mutex);
     inst->last_host = host;
+    ++inst->sample_tick;
     const uint8_t prev_world = inst->live_state.selected_world;
     const int prev_stage = inst->live_state.active_stage_idx;
     inst->reader.poll(host, inst->live_state);
@@ -460,6 +488,10 @@ EdenDsmodBool OnAction(void* instance, const char* action, int64_t argument) {
                 inst->ui_state.settings.show_tracker_percentages =
                     !inst->ui_state.settings.show_tracker_percentages;
                 return EDEN_DSMOD_TRUE;
+            case 3:
+                inst->ui_state.settings.direct_tracker_lines =
+                    !inst->ui_state.settings.direct_tracker_lines;
+                return EDEN_DSMOD_TRUE;
             default:
                 return EDEN_DSMOD_FALSE;
             }
@@ -542,7 +574,7 @@ EdenDsmodBool OnAction(void* instance, const char* action, int64_t argument) {
 
     const EdenDsmodBool handled = handle_action();
     if (handled == EDEN_DSMOD_TRUE && inst->last_host) {
-        publish_state(inst->last_host, *inst);
+        publish_state(inst->last_host, *inst, true);
     }
     return handled;
 }

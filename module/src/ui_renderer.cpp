@@ -852,6 +852,51 @@ void draw_dashed_line_v(Canvas& c, int x, int y0, int y1, int thickness, int das
     }
 }
 
+void draw_dashed_line(Canvas& c, int x0, int y0, int x1, int y1, int thickness, int dash_len, int gap_len, Rgba col) {
+    if (x0 == x1) {
+        draw_dashed_line_v(c, x0, y0, y1, thickness, dash_len, gap_len, col);
+        return;
+    }
+    if (y0 == y1) {
+        draw_dashed_line_h(c, x0, x1, y0, thickness, dash_len, gap_len, col);
+        return;
+    }
+    const float dx = static_cast<float>(x1 - x0);
+    const float dy = static_cast<float>(y1 - y0);
+    const float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 0.5f)
+        return;
+    const float ux = dx / len;
+    const float uy = dy / len;
+    const float half_t = thickness * 0.5f;
+    const float step = static_cast<float>(std::max(2, dash_len + gap_len));
+    const float dash = static_cast<float>(std::max(1, dash_len));
+    const int pad = thickness + 2;
+    const int bx0 = std::max(0, std::min(x0, x1) - pad);
+    const int by0 = std::max(0, std::min(y0, y1) - pad);
+    const int bx1 = std::min(c.width - 1, std::max(x0, x1) + pad);
+    const int by1 = std::min(c.height - 1, std::max(y0, y1) + pad);
+    for (int py = by0; py <= by1; ++py) {
+        const float fy = (py + 0.5f) - static_cast<float>(y0);
+        for (int px = bx0; px <= bx1; ++px) {
+            const float fx = (px + 0.5f) - static_cast<float>(x0);
+            const float proj = fx * ux + fy * uy;
+            if (proj < -0.5f || proj > len + 0.5f)
+                continue;
+            const float perp = std::abs(fx * uy - fy * ux);
+            if (perp > half_t + 0.8f)
+                continue;
+            const float phase = std::fmod(std::max(0.0f, proj), step);
+            if (phase > dash)
+                continue;
+            const float cov = std::clamp(half_t + 0.8f - perp, 0.0f, 1.0f);
+            Rgba p = col;
+            p.a = clamp_u8(static_cast<int>(col.a * cov));
+            blend_pixel(c, px, py, p);
+        }
+    }
+}
+
 void draw_puzzle_icon_mini(Canvas& c, int cx, int cy, int size, Rgba fill, Rgba border) {
     const float hw = size * 0.36f;
     const float hh = size * 0.36f;
@@ -1193,7 +1238,7 @@ void draw_title_card(Canvas& c, const char* caption_text) {
 
 void draw_title_screen(Canvas& c) {
     draw_volcanic_background(c);
-    draw_title_card(c, "Dual Screen Companion v0.6.4");
+    draw_title_card(c, "Dual Screen Companion v0.6.7");
 }
 
 std::string to_upper_ascii(std::string_view s) {
@@ -1415,7 +1460,7 @@ void draw_stage_tab(Canvas& c, const DktfLiveState& state, const DktfUiState& ui
     draw_font_left_mid(c, 56, 456, puz_hdr, FontRole::Display, 30, theme::BananaAmber, true, 520);
 
     if (meta.puzzle_pieces == 0) {
-        draw_font_centered(c, 620, 592, "BOSS STAGE - NO PUZZLE PIECES", FontRole::Body, 28, theme::TextMuted, true, 1100);
+        draw_font_centered(c, 620, 592, "NONE", FontRole::Display, 44, theme::TextPrimary);
     } else {
         const int count = meta.puzzle_pieces;
         const int slot_sz = (count <= 5) ? 184 : (count <= 7 ? 164 : 132);
@@ -1500,18 +1545,11 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
     const float dk_t = std::clamp(raw_t, 0.0f, 1.0f);
     const int dk_pct = static_cast<int>(std::lround(dk_t * 100.0f));
 
-    // Header Row (y=80..152)
+    // Single-Row Header (y=98..160, h=62): LIVE PROGRESS | DK: XX% | [VIEW] | [FIT | FOLLOW] | gap | X
     const bool show_pct = ui.settings.show_tracker_percentages;
-    draw_font_left_mid(c, 44, 118, "LIVE PROGRESS TRACKER", FontRole::Display, 30, theme::BananaAmber, true, 900);
+    draw_font_left_mid(c, 44, 129, "LIVE PROGRESS", FontRole::Display, 32, theme::BananaAmber, true, 286);
 
-    // Square bronze/terracotta X close button (x=1144, y=90, 56x56)
-    fill_round_rect(c, 1144, 90, 56, 56, 10, Rgba{0x7A, 0x2A, 0x22, 255});
-    stroke_round_rect(c, 1144, 90, 56, 56, 10, 2, theme::BrassHighlight);
-    draw_font_centered(c, 1172, 118, "X", FontRole::Display, 28, theme::TextPrimary);
-
-    draw_barrel_hoop_divider(c, 36, 152, 1168);
-
-    // Pinned top-left DK percentage/bonus badge (hidden unless percentages enabled or inside a bonus room)
+    // DK percentage/bonus badge (same 62px height, Display 28 text, and BronzeBorder as Bonus Rooms)
     if (show_pct || in_bonus) {
         char dk_badge[24];
         if (!has_live_coord)
@@ -1526,31 +1564,36 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
             std::snprintf(dk_badge, sizeof(dk_badge), "DK: BONUS");
         else
             std::snprintf(dk_badge, sizeof(dk_badge), "DK: %d%%", dk_pct);
-        fill_round_rect(c, 44, 166, 236, 52, 10, theme::TeakPanel);
-        stroke_round_rect(c, 44, 166, 236, 52, 10, 2, has_live_coord ? theme::BananaAmber : theme::BronzeBorder);
-        draw_font_centered(c, 162, 192, dk_badge, FontRole::Display, 30,
-                           has_live_coord ? theme::BananaAmber : theme::TextMuted, true, 216);
+        fill_round_rect(c, 340, 98, 220, 62, 10, theme::TeakPanel);
+        stroke_round_rect(c, 340, 98, 220, 62, 10, 2, theme::BronzeBorder);
+        draw_font_centered(c, 450, 129, dk_badge, FontRole::Display, 28,
+                           has_live_coord ? theme::BananaAmber : theme::TextMuted, true, 200);
     }
 
-    // Top-right [ FIT | FOLLOW ] segmented mode toggle (x=956..1200, y=166..218) — hidden when outside a stage / no live coords
+    // [ FIT | FOLLOW ] segmented mode toggle (x=824..1104, y=98..160, h=62) — 34px gap left of X button
     const bool show_view_toggle = !state.on_world_map && has_live_coord;
     const bool follow_selected = show_view_toggle && (ui.tracker_view_mode == TrackerViewMode::Follow);
     const bool follow_active = follow_selected;
     if (show_view_toggle) {
-        fill_round_rect(c, 956, 166, 244, 52, 10, theme::TeakPanel);
-        stroke_round_rect(c, 956, 166, 244, 52, 10, 2, theme::BronzeBorder);
+        fill_round_rect(c, 824, 98, 280, 62, 10, theme::TeakPanel);
+        stroke_round_rect(c, 824, 98, 280, 62, 10, 2, theme::BronzeBorder);
         if (!follow_selected) {
-            fill_round_rect(c, 958, 168, 120, 48, 8, theme::DriftwoodElevated);
-            stroke_round_rect(c, 958, 168, 120, 48, 8, 2, theme::BananaAmber);
+            fill_round_rect(c, 826, 100, 138, 58, 8, theme::DriftwoodElevated);
+            stroke_round_rect(c, 826, 100, 138, 58, 8, 2, theme::BananaAmber);
         } else {
-            fill_round_rect(c, 1078, 168, 120, 48, 8, theme::DriftwoodElevated);
-            stroke_round_rect(c, 1078, 168, 120, 48, 8, 2, theme::BananaAmber);
+            fill_round_rect(c, 964, 100, 138, 58, 8, theme::DriftwoodElevated);
+            stroke_round_rect(c, 964, 100, 138, 58, 8, 2, theme::BananaAmber);
         }
-        draw_font_centered(c, 1018, 192, "FIT", FontRole::Body, 22,
-                           !follow_selected ? theme::BananaAmber : theme::TextMuted, true, 108);
-        draw_font_centered(c, 1138, 192, "FOLLOW", FontRole::Body, 22,
-                           follow_selected ? theme::BananaAmber : theme::TextMuted, true, 108);
+        draw_font_centered(c, 895, 129, "FIT", FontRole::Display, 28,
+                           !follow_selected ? theme::BananaAmber : theme::TextMuted, true, 124);
+        draw_font_centered(c, 1033, 129, "FOLLOW", FontRole::Display, 28,
+                           follow_selected ? theme::BananaAmber : theme::TextMuted, true, 124);
     }
+
+    // Square bronze/terracotta X close button (x=1138, y=98, 62x62)
+    fill_round_rect(c, 1138, 98, 62, 62, 10, Rgba{0x7A, 0x2A, 0x22, 255});
+    stroke_round_rect(c, 1138, 98, 62, 62, 10, 2, theme::BrassHighlight);
+    draw_font_centered(c, 1169, 129, "X", FontRole::Display, 28, theme::TextPrimary);
 
     // Viewport & Camera Window Math
     constexpr float kBehindSpan = 0.12f;
@@ -1572,14 +1615,14 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
         const int p0 = static_cast<int>(std::lround(view_t0 * 100.0f));
         const int p1 = static_cast<int>(std::lround(view_t1 * 100.0f));
         std::snprintf(win_buf, sizeof(win_buf), "VIEW: %d%% - %d%%", p0, p1);
-        fill_round_rect(c, 294, 166, 272, 52, 10, theme::TeakPanel);
-        stroke_round_rect(c, 294, 166, 272, 52, 10, 2, theme::BronzeBorder);
-        draw_font_centered(c, 430, 192, win_buf, FontRole::Body, 25, theme::TextMuted, true, 252);
+        fill_round_rect(c, 576, 98, 224, 62, 10, theme::TeakPanel);
+        stroke_round_rect(c, 576, 98, 224, 62, 10, 2, theme::BronzeBorder);
+        draw_font_centered(c, 688, 129, win_buf, FontRole::Body, 23, theme::TextMuted, true, 206);
     }
 
     if (follow_active) {
-        // Clip scrolling track/collectibles strictly between top controls (y=226) and bottom cards (y=816)
-        c.set_clip(44, 226, 1156, 590);
+        // Clip scrolling track/collectibles strictly between top header (y=176) and bottom cards (y=816)
+        c.set_clip(44, 176, 1156, 640);
     }
 
     // Track bar (no START/GOAL boxes; aligned to x=44..1200 matching "LIVE" and X button edges)
@@ -1662,6 +1705,8 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
 
             if (tile_x[i] == kong_pin_x[i]) {
                 draw_dashed_line_v(c, kong_pin_x[i], line_top, track_y - 4, 2, 5, 4, line_col);
+            } else if (ui.settings.direct_tracker_lines) {
+                draw_dashed_line(c, tile_x[i], line_top, kong_pin_x[i], track_y - 4, 2, 5, 4, line_col);
             } else {
                 const int mid_y = 386 + i * 7;
                 draw_dashed_line_v(c, tile_x[i], line_top, mid_y, 2, 5, 4, line_col);
@@ -1720,7 +1765,10 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
         const int bx = t_to_x(bt);
         if (follow_active && (bx < -40 || bx > 1280))
             continue;
-        const bool b_cleared = (static_cast<int>(bi) < b_done_trk);
+        const uint8_t b_mask = state.live_bonus_mask;
+        const bool b_cleared = (b_mask != 0)
+                                   ? ((b_mask & static_cast<uint8_t>(1u << bi)) != 0)
+                                   : (static_cast<int>(bi) < b_done_trk);
         const Rgba b_bg = b_cleared ? theme::CanopyEmeraldDark : theme::TeakPanel;
         const Rgba b_rim = b_cleared ? theme::CanopyEmerald : theme::BronzeBorder;
 
@@ -1740,7 +1788,7 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
 
     // Secret Exit flag pin — larger "EXIT" box above DK barrel
     if (meta.has_secret_exit && coords.secret_exit_t > 0.01f) {
-        const float st = std::clamp(coords.secret_exit_t, 0.05f, 0.95f);
+        const float st = std::clamp(coords.secret_exit_t, 0.05f, 0.98f);
         const int sx = t_to_x(st);
         if (!follow_active || (sx >= -40 && sx <= 1280)) {
             const bool sec_found = rec.secret_exit_found || state.live_secret_exit_triggered;
@@ -1761,8 +1809,8 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
     // Below track: Clean ~2x Puzzle Piece sprites with #1..#N neatly underneath
     if (meta.puzzle_pieces == 0) {
         if (follow_active) c.clear_clip();
-        draw_font_centered(c, 620, 650, "BOSS STAGE - NO PUZZLE PIECES", FontRole::Body, 28, theme::TextMuted, true, 1100);
-        if (follow_active) c.set_clip(44, 226, 1156, 590);
+        draw_font_centered(c, 620, 650, "NONE", FontRole::Display, 44, theme::TextPrimary);
+        if (follow_active) c.set_clip(44, 176, 1156, 640);
     } else {
         const int count = meta.puzzle_pieces;
         const int spacing = (count <= 5) ? 196 : (count <= 7 ? 154 : 122);
@@ -1820,8 +1868,10 @@ void draw_live_tracker_overlay(Canvas& c, const DktfLiveState& state, const Dktf
                                             : (missed ? theme::BarrelCrimson : theme::TextDim);
             const int piece_top = piece_cy - piece_sz / 2 - 6;
 
-            if (follow_active && piece_x == pin_x) {
+            if (piece_x == pin_x) {
                 draw_dashed_line_v(c, pin_x, track_y + 18, piece_top, 2, 5, 4, conn_col);
+            } else if (ui.settings.direct_tracker_lines) {
+                draw_dashed_line(c, pin_x, track_y + 18, piece_x, piece_top, 2, 5, 4, conn_col);
             } else {
                 const int jog_y = track_y + 24 + lane_idx * 13;
                 draw_dashed_line_v(c, pin_x, track_y + 18, jog_y, 2, 5, 4, conn_col);
@@ -2227,24 +2277,34 @@ void draw_modal(Canvas& c, const DktfUiState& ui) {
     };
 
     if (is_set) {
+        auto pill_bg = [](bool on) { return on ? theme::DriftwoodElevated : theme::RecessedStone; };
+        auto pill_brd = [](bool on) { return on ? theme::BananaAmber : theme::BronzeBorder; };
+        auto pill_txt = [](bool on) { return on ? theme::BananaAmber : theme::TextMuted; };
+
         draw_row(0, "All Levels Visible on World List",
-                 "Show locked stages in World list",
+                 "Show/Hide locked levels in world list",
                  ui.settings.show_all_levels_in_world ? "SHOW" : "HIDE",
-                 ui.settings.show_all_levels_in_world ? theme::CanopyEmeraldDark : theme::RecessedStone,
-                 ui.settings.show_all_levels_in_world ? theme::CanopyEmerald : theme::BronzeBorder,
-                 ui.settings.show_all_levels_in_world ? theme::CanopyEmerald : theme::TextMuted);
-        draw_row(1, "Show Time Attack Progress",
-                 "Shows completed times in World list and shows goal times in level tab",
-                 ui.settings.show_ta_targets_in_stage ? "ON" : "OFF",
-                 ui.settings.show_ta_targets_in_stage ? theme::CanopyEmeraldDark : theme::RecessedStone,
-                 ui.settings.show_ta_targets_in_stage ? theme::CanopyEmerald : theme::BronzeBorder,
-                 ui.settings.show_ta_targets_in_stage ? theme::CanopyEmerald : theme::TextMuted);
-        draw_row(2, "Show Live Tracker Percentages",
+                 pill_bg(ui.settings.show_all_levels_in_world),
+                 pill_brd(ui.settings.show_all_levels_in_world),
+                 pill_txt(ui.settings.show_all_levels_in_world));
+        draw_row(1, "Time Attack Display",
+                 "Show/Hide completed times in world list and goal times in level tab",
+                 ui.settings.show_ta_targets_in_stage ? "SHOW" : "HIDE",
+                 pill_bg(ui.settings.show_ta_targets_in_stage),
+                 pill_brd(ui.settings.show_ta_targets_in_stage),
+                 pill_txt(ui.settings.show_ta_targets_in_stage));
+        draw_row(2, "Live Tracker Percentages",
                  "Position tracking might be +/- 5%",
-                 ui.settings.show_tracker_percentages ? "ON" : "OFF",
-                 ui.settings.show_tracker_percentages ? theme::CanopyEmeraldDark : theme::RecessedStone,
-                 ui.settings.show_tracker_percentages ? theme::CanopyEmerald : theme::BronzeBorder,
-                 ui.settings.show_tracker_percentages ? theme::CanopyEmerald : theme::TextMuted);
+                 ui.settings.show_tracker_percentages ? "SHOW" : "HIDE",
+                 pill_bg(ui.settings.show_tracker_percentages),
+                 pill_brd(ui.settings.show_tracker_percentages),
+                 pill_txt(ui.settings.show_tracker_percentages));
+        draw_row(3, "Live Tracker Connector Lines",
+                 "Switch between direct straight lines and dogleg orthogonal lines",
+                 ui.settings.direct_tracker_lines ? "DIRECT" : "DOGLEG",
+                 pill_bg(ui.settings.direct_tracker_lines),
+                 pill_brd(ui.settings.direct_tracker_lines),
+                 pill_txt(ui.settings.direct_tracker_lines));
     } else {
         auto on_off = [](bool v) { return v ? "ACTIVE" : "OFF"; };
         auto pbg = [](bool v) { return v ? theme::BarrelCrimsonDark : theme::RecessedStone; };
