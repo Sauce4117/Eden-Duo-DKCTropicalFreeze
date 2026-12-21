@@ -1,11 +1,15 @@
-# TropicalFreeze Dual-Screen Companion (`v0.6.7`)
+# TropicalFreeze Dual-Screen Companion (`v1.0.0`)
 
-A dual-screen companion mod (`0100C1F0051B6000-TropicalFreeze-0.6.7.dsmod.zip`) for **Donkey Kong Country: Tropical Freeze** designed for **Eden Duo** and **Peanuts Native**.
+A dual-screen companion mod (`0100C1F0051B6000-TropicalFreeze-1.0.0.dsmod.zip`) for **Donkey Kong Country: Tropical Freeze** designed for **Eden Duo** and **Peanuts Native**.
 
 - **Title ID:** `0100C1F0051B6000` (Base `v0`) / `0100C1F0051B6800` (Update `v131072`)
 - **Main Build IDs:** `F48BD40D89B529C114F17C7909FE6AA4` (`v131072` Update) / `0E7A480A50A0D3DDD935510E153D4D0C` (`v0` Base)
-- **Version:** `0.6.7`
+- **Version:** `1.0.0`
 - **Native Module:** `android-arm64-v8a` (`0100C1F0051B6000.so`)
+
+| Level | Live Tracker | World |
+|:---:|:---:|:---:|
+| ![Level](images/Screenshot_Level-main-a_v1.0.0.png) | ![Live Tracker](images/Screenshot_Level-tracker-a_v1.0.0.png) | ![World](images/Screenshot_World_v1.0.0.png) |
 
 ---
 
@@ -13,7 +17,7 @@ A dual-screen companion mod (`0100C1F0051B6000-TropicalFreeze-0.6.7.dsmod.zip`) 
 
 ### 1. Live RomFS Game Art & In-Game Typography (Clean-Room)
 - **Zero Bundled Assets:** Reads `UI/UIPak.pak` directly from your own mounted Switch RomFS at runtime via Eden Duo's `read_romfs` + `decode_astc` host APIs, rendering official HUD icons, parchment backdrop, title logo, and in-game vector fonts (`DKCTF_Indy_NWPB`, `DKCTF_BullyNarrow_NWPB`, `DKCTF_VogelBold_NWPB`) with zero Nintendo or Retro Studios assets packaged in the `.dsmod.zip`.
-- **Title / Standby & Persistent Top Header:** Displays the Tropical Freeze title logo (`Dual Screen Companion v0.6.7` on standby, `Select a Level` on non-playable World Map nodes) and a clean borderless top HUD with the active stage badge & ALL-CAPS name, live **Bananas** (in-stage only), **Banana Coins**, and **Red Balloons**.
+- **Title / Standby & Persistent Top Header:** Displays the Tropical Freeze title logo (`Dual Screen Companion v1.0.0` on standby, `Select a Level` on non-playable World Map nodes) and a clean borderless top HUD with the active stage badge & ALL-CAPS name, live **Bananas** (in-stage only), **Banana Coins**, and **Red Balloons**.
 
 ### 2. Level Tab (Stage Collectibles & Live Progress Tracker)
 - **K-O-N-G Letters:** Large Normal Mode and Hard Mode (Blue) K-O-N-G letter tiles (dimmed/greyscale when uncollected, unified full-color when collected).
@@ -43,6 +47,6 @@ A dual-screen companion mod (`0100C1F0051B6000-TropicalFreeze-0.6.7.dsmod.zip`) 
 
 ## Installation
 
-1. Download `0100C1F0051B6000-TropicalFreeze-0.6.7.dsmod.zip` from the **Releases** page.
+1. Download `0100C1F0051B6000-TropicalFreeze-1.0.0.dsmod.zip` from the **Releases** page.
 2. Import or install the `.dsmod.zip` package in **Eden Duo** or **Peanuts Native**.
 3. Launch *Donkey Kong Country: Tropical Freeze* (`0100C1F0051B6000`).

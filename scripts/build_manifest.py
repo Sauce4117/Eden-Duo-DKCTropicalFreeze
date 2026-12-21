@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generate package/package.json, package/dualscreen/manifest.json, and <BUILD_ID>.json
-for Donkey Kong Country: Tropical Freeze (0100C1F0051B6000) v0.5.0.
+for Donkey Kong Country: Tropical Freeze (0100C1F0051B6000) v1.0.0.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ MANIFEST_PATH = DUALSCREEN_DIR / "manifest.json"
 
 TITLE_ID = "0100C1F0051B6000"
 PKG_NAME = "TropicalFreeze"
-VERSION = "0.6.7"
+VERSION = "1.0.0"
 MIN_RUNTIME = 18
 BUILD_ID_UPDATE_64 = "F48BD40D89B529C114F17C7909FE6AA400000000000000000000000000000000"
 BUILD_ID_BASE_64   = "0E7A480A50A0D3DDD935510E153D4D0C00000000000000000000000000000000"

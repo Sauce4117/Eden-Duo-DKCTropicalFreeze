@@ -1238,7 +1238,7 @@ void draw_title_card(Canvas& c, const char* caption_text) {
 
 void draw_title_screen(Canvas& c) {
     draw_volcanic_background(c);
-    draw_title_card(c, "Dual Screen Companion v0.6.7");
+    draw_title_card(c, "Dual Screen Companion v1.0.0");
 }
 
 std::string to_upper_ascii(std::string_view s) {
